@@ -1,0 +1,585 @@
+import AppKit
+import SwiftUI
+import WebKit
+
+private struct AddressFocusRequest: Equatable {
+    let id = UUID()
+    let tabID: UUID
+    let selectAll: Bool
+}
+
+private struct TabSwitcherState: Equatable {
+    let anchorIndex: Int
+    var offset: Int
+}
+
+struct BrowserView: View {
+    @State private var session: BrowserSession
+    @State private var address = ""
+    @State private var showsControls = true
+    @State private var toolbarExpanded = true
+    @State private var pointerOverToolbar: Bool?
+    @State private var toolbarAnchor = FloatingToolbarLayout.bottomCenter
+    @GestureState private var toolbarTranslation: CGSize = .zero
+    @State private var requestedAddressFocus: AddressFocusRequest?
+    @State private var tabSwitcher: TabSwitcherState?
+    @FocusState private var editingTabID: UUID?
+    @Environment(\.controlActiveState) private var controlActiveState
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
+    @Environment(\.colorSchemeContrast) private var contrast
+
+    init(library: BrowserLibrary) {
+        _session = State(initialValue: BrowserSession(library: library))
+    }
+
+    private var tabStripPinned: Bool {
+        session.active.isOnStartPage || session.active.isShowingHomepage(session.library.homepage)
+    }
+
+    private var tabStripVisible: Bool {
+        tabStripPinned || toolbarExpanded || editingTabID != nil
+            || toolbarTranslation != .zero
+    }
+
+    var body: some View {
+        let tab = session.active
+        let actions = commandActions(for: tab)
+        return pageContent(for: tab)
+            .id(tab.id)
+            .overlay(alignment: .top) {
+                if tab.page.fullscreenState == .notInFullscreen { windowDragArea }
+            }
+            .overlay {
+                HoverWindowControls(videoFullscreen: tab.page.fullscreenState != .notInFullscreen)
+                    .accessibilityHidden(true)
+            }
+            .overlay {
+                if showsControls && tab.page.fullscreenState == .notInFullscreen { floatingToolbar }
+            }
+            .overlay {
+                if let tabSwitcher, session.tabs.count > 1, tab.page.fullscreenState == .notInFullscreen {
+                    TabSwitcherOverlay(
+                        tabs: session.tabs,
+                        selectedIndex: tabSwitcher.anchorIndex + tabSwitcher.offset
+                    )
+                    .transition(.opacity.combined(with: .scale(scale: reduceMotion ? 1 : 0.96)))
+                }
+            }
+            .ignoresSafeArea(.container, edges: .top)
+            .frame(minWidth: 660, minHeight: 420)
+            .containerBackground(.clear, for: .window)
+            .navigationTitle(tab.displayTitle)
+            .onAppear { session.openInitialPage() }
+            .onChange(of: session.library.crispType) { session.updateCrispType() }
+            .task(id: pointerOverToolbar) { await updateToolbarHover() }
+            .onChange(of: tab.page.fullscreenState) {
+                if tab.page.fullscreenState != .notInFullscreen {
+                    resetToolbarHover()
+                    tabSwitcher = nil
+                }
+            }
+            .onChange(of: tab.id) { address = tab.address }
+            .onChange(of: tab.address, initial: true) {
+                if editingTabID != tab.id { address = tab.address }
+            }
+            .onChange(of: tab.page.isLoading) { wasLoading, isLoading in
+                if wasLoading && !isLoading && tab.transition.cover != nil {
+                    tab.transition.clear()
+                }
+            }
+            .onChange(of: editingTabID) {
+                if editingTabID != tab.id { address = tab.address }
+            }
+            .alert("Couldn’t open the page", isPresented: Binding(
+                get: { tab.navigationError != nil },
+                set: { if !$0 { tab.dismissError() } }
+            )) {
+                Button("OK") { tab.dismissError() }
+            } message: {
+                Text(tab.navigationError ?? "")
+            }
+            .alert("Bookmarks", isPresented: Binding(
+                get: { session.library.bookmarkError != nil && controlActiveState == .key },
+                set: { if !$0 { session.library.bookmarkError = nil } }
+            )) {
+                Button("OK") { session.library.bookmarkError = nil }
+            } message: {
+                Text(session.library.bookmarkError ?? "")
+            }
+            .background { BrowserShortcutMonitor(actions: actions).allowsHitTesting(false) }
+            .background {
+                TabSwipeMonitor(settings: session.library.tabSwipe,
+                                available: session.tabs.count > 1 && tab.page.fullscreenState == .notInFullscreen) { event in
+                    handleTabSwipe(event)
+                }
+                .accessibilityHidden(true)
+            }
+            .focusedSceneValue(\.browserActions, actions)
+    }
+
+    private func pageContent(for tab: BrowserTab) -> some View {
+        let cover = tab.transition.cover
+        let holdingStartPage = if case .startPage = cover { true } else { false }
+        let showsStartPage = tab.isOnStartPage || holdingStartPage
+        let fade: Animation? = reduceMotion ? nil : .easeInOut(duration: 0.32)
+
+        return ZStack {
+            if showsStartPage {
+                StartPageView(library: session.library, openBookmark: tab.visit)
+                    .transition(.asymmetric(insertion: .identity, removal: .opacity))
+            }
+            WebView(tab.page)
+                .webViewElementFullscreenBehavior(.enabled)
+                .webViewOnScrollGeometryChange(for: Int.self, of: {
+                    max(0, Int(($0.contentOffset.y + $0.contentInsets.top).rounded()))
+                }) {
+                    _, _ in
+                    if !tab.page.isLoading { pageDidScroll() }
+                }
+                .onGeometryChange(for: CGSize.self, of: \.size) {
+                    tab.transition.viewport = CGRect(origin: .zero, size: $0)
+                }
+                .onDisappear { tab.transition.viewport = .zero }
+                .opacity(showsStartPage ? 0 : 1)
+                .allowsHitTesting(!showsStartPage && cover == nil)
+                .accessibilityHidden(showsStartPage || cover != nil)
+                .zIndex(1)
+            if case .webpage(let image) = cover {
+                Image(platformImage: image)
+                    .resizable()
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    .transition(.asymmetric(insertion: .identity, removal: .opacity))
+                    .allowsHitTesting(false)
+                    .accessibilityHidden(true)
+                    .zIndex(2)
+            }
+        }
+        .animation(cover == nil ? fade : nil, value: cover == nil)
+    }
+
+    private func commandActions(for tab: BrowserTab) -> BrowserActions {
+        let canBookmark = tab.page.url.flatMap { BrowserLibrary.webURL($0.absoluteString) } != nil
+        let toggle: (() -> Void)? = tabStripPinned ? nil : { toggleToolbarExpansion() }
+        return BrowserActions(
+            focusAddress: focusAddress,
+            toggleControls: toggleControls,
+            toggleToolbarExpansion: toggle,
+            recenterToolbar: recenterToolbar,
+            newTab: openTab,
+            closeTab: { close(tab) },
+            nextTab: session.tabs.count > 1 ? { cycleTab(forward: true) } : nil,
+            previousTab: session.tabs.count > 1 ? { cycleTab(forward: false) } : nil,
+            reload: { tab.reloadOrStop() },
+            zoomIn: !tab.isOnStartPage && tab.zoomPercent < 200
+                ? { tab.setZoom(tab.zoomPercent + 10) } : nil,
+            zoomOut: !tab.isOnStartPage && tab.zoomPercent > 50
+                ? { tab.setZoom(tab.zoomPercent - 10) } : nil,
+            resetZoom: !tab.isOnStartPage && tab.zoomPercent != 100
+                ? { tab.setZoom(100) } : nil,
+            openStartPage: { showTabs { tab.showStartPage() } },
+            bookmarkPage: canBookmark ? { bookmark(tab) } : nil
+        )
+    }
+
+    private var floatingToolbar: some View {
+        GeometryReader { viewport in
+            let layout = FloatingToolbarLayout(viewport: viewport.size, expanded: tabStripVisible)
+            let center = layout.center(for: toolbarAnchor, translation: toolbarTranslation)
+            surface {
+                HStack(spacing: 4) {
+                    if tabStripVisible {
+                        navigationControls
+                        Divider().frame(height: 16)
+                        tabStrip
+                    } else {
+                        compactControls
+                    }
+                    toolbarGrip(layout)
+                }
+                .padding(.horizontal, 7)
+                .frame(width: layout.width)
+            }
+            .onExitCommand(perform: collapseToolbar)
+            .contentShape(Capsule())
+            .background {
+                ToolbarPointerTracker { pointerOverToolbar = $0 }
+                    .accessibilityHidden(true)
+            }
+            .position(center)
+        }
+        .coordinateSpace(name: "floatingToolbar")
+    }
+
+    private var compactControls: some View {
+        let tab = session.active
+        return HStack(spacing: 4) {
+            iconButton("chevron.left", "Back", disabled: tab.page.backForwardList[-1] == nil) {
+                tab.move(-1)
+            }
+            Button {
+                setToolbarExpanded(true)
+            } label: {
+                HStack(spacing: 6) {
+                    Image(systemName: tab.isOnStartPage ? "magnifyingglass" : "globe")
+                        .font(.system(size: 11, weight: .semibold))
+                        .foregroundStyle(.secondary)
+                    Text(tab.page.url?.host() ?? "Search or enter URL")
+                        .font(.system(size: 13, weight: .semibold))
+                        .lineLimit(1)
+                        .truncationMode(.middle)
+                }
+                .frame(maxWidth: .infinity, minHeight: 32)
+                .contentShape(.rect)
+            }
+            .buttonStyle(.plain)
+            .help("Expand toolbar")
+            .accessibilityLabel("Expand toolbar, \(tab.displayTitle)")
+        }
+    }
+
+    private func toolbarGrip(_ layout: FloatingToolbarLayout) -> some View {
+        let label = tabStripPinned ? "Center toolbar" : (tabStripVisible ? "Collapse toolbar" : "Expand toolbar")
+        let onClick = tabStripPinned ? recenterToolbar : toggleToolbarExpansion
+        let drag = DragGesture(minimumDistance: 5, coordinateSpace: .named("floatingToolbar"))
+            .updating($toolbarTranslation) { value, translation, _ in
+                translation = value.translation
+            }
+            .onEnded { value in
+                animateControls {
+                    toolbarAnchor = layout.destination(from: toolbarAnchor,
+                                                       translation: value.translation,
+                                                       predicted: value.predictedEndTranslation,
+                                                       usesMomentum: !reduceMotion)
+                }
+            }
+        return Image(systemName: "ellipsis")
+            .font(.system(size: 15, weight: .semibold))
+            .foregroundStyle(.secondary)
+            .frame(width: 34, height: 32)
+            .contentShape(.rect)
+            .gesture(drag.exclusively(before: TapGesture().onEnded { onClick() }))
+            .help("Drag or fling to move. Click to \(label.lowercased()).")
+            .accessibilityLabel(label)
+            .accessibilityAddTraits(.isButton)
+            .accessibilityAction { onClick() }
+    }
+
+    private var navigationControls: some View {
+        HStack(spacing: 1) {
+            iconButton("chevron.left", "Back", disabled: session.active.page.backForwardList[-1] == nil) {
+                session.active.move(-1)
+            }
+            iconButton("chevron.right", "Forward", disabled: session.active.page.backForwardList[1] == nil) {
+                session.active.move(1)
+            }
+            iconButton("house", "Home") { showTabs { session.goHome() } }
+        }
+        .fixedSize()
+    }
+
+    private var tabStrip: some View {
+        HStack(spacing: 2) {
+            GeometryReader { viewport in
+                let spacing: CGFloat = 4
+                let widths = tabWidths(in: viewport.size.width, spacing: spacing)
+                ScrollViewReader { scroll in
+                    ScrollView(.horizontal) {
+                        HStack(spacing: spacing) {
+                            ForEach(session.tabs) { tab in
+                                let isActive = tab === session.active
+                                tabItem(tab, isActive: isActive)
+                                    .frame(width: isActive ? widths.active : widths.inactive)
+                                    .background {
+                                        Capsule().fill(isActive ? activeTabTint : .primary.opacity(0.06))
+                                    }
+                                    .id(tab.id)
+                            }
+                        }
+                        .padding(.horizontal, spacing)
+                        .frame(height: viewport.size.height)
+                    }
+                    .scrollIndicators(.hidden)
+                    .onChange(of: session.active.id, initial: true) { _, id in
+                        animateControls { scroll.scrollTo(id) }
+                    }
+                }
+            }
+            iconButton("plus", "New Tab", action: openTab)
+        }
+    }
+
+    private var activeTabTint: Color {
+        .blue.opacity(contrast == .increased ? 0.26 : 0.18)
+    }
+
+    private func tabWidths(in width: CGFloat, spacing: CGFloat) -> (active: CGFloat, inactive: CGFloat) {
+        let inactiveCount = CGFloat(session.tabs.count - 1)
+        let available = width - (inactiveCount + 2) * spacing
+        guard inactiveCount > 0 else { return (max(0, available), 0) }
+
+        let minimumInactive: CGFloat = 88
+        let activeWeight: CGFloat = 1.35
+        let idealActive = available * activeWeight / (inactiveCount + activeWeight)
+        let active = max(210, min(idealActive, available - minimumInactive * inactiveCount))
+        return (active, max(minimumInactive, (available - active) / inactiveCount))
+    }
+
+    private func addressField(for tab: BrowserTab) -> some View {
+        let isInsecure = !tab.address.isEmpty && !tab.page.hasOnlySecureContent
+            && (tab.page.url?.scheme?.lowercased() == "http" || !tab.page.isLoading)
+        let iconSymbol = tab.address.isEmpty ? "magnifyingglass" : (isInsecure ? "exclamationmark.triangle" : "lock")
+        let iconColor: Color = isInsecure ? .orange : .secondary
+        return HStack(spacing: 4) {
+            Image(systemName: iconSymbol)
+                .font(.system(size: 12, weight: .medium))
+                .foregroundStyle(iconColor)
+                .help(isInsecure ? "Connection is not secure" : "")
+                .accessibilityLabel(isInsecure ? "Connection is not secure" : "")
+                .accessibilityHidden(!isInsecure)
+            TextField("Search or enter URL", text: $address)
+                .textFieldStyle(.plain)
+                .focused($editingTabID, equals: tab.id)
+                .accessibilityLabel("Address and search, \(tab.displayTitle)")
+                .task(id: requestedAddressFocus) {
+                    guard let request = requestedAddressFocus, request.tabID == tab.id else { return }
+                    // Let SwiftUI mount the selected tab's field before focusing it.
+                    if editingTabID != tab.id {
+                        await Task.yield()
+                        guard !Task.isCancelled, requestedAddressFocus == request else { return }
+                        editingTabID = tab.id
+                    }
+                    if request.selectAll {
+                        await Task.yield()
+                        guard !Task.isCancelled, requestedAddressFocus == request, editingTabID == tab.id else { return }
+                        NSApp.sendAction(#selector(NSText.selectAll(_:)), to: nil, from: nil)
+                    }
+                    requestedAddressFocus = nil
+                }
+                .onSubmit {
+                    guard let url = BrowserSession.destination(for: address) else { return }
+                    tab.visit(url)
+                    collapseToolbar()
+                }
+                .onExitCommand {
+                    address = tab.address
+                    collapseToolbar()
+                }
+            iconButton(tab.page.isLoading ? "xmark" : "arrow.clockwise",
+                       tab.page.isLoading ? "Stop Loading" : "Reload", width: 24) {
+                tab.reloadOrStop()
+            }
+        }
+        .padding(.leading, 11)
+    }
+
+    private var windowDragArea: some View {
+        Color.clear
+            .frame(width: 94, height: 8)
+            .contentShape(.rect)
+            .gesture(WindowDragGesture())
+            .allowsWindowActivationEvents(true)
+            .accessibilityHidden(true)
+    }
+
+    @ViewBuilder
+    private func surface<Content: View>(@ViewBuilder _ content: () -> Content) -> some View {
+        if reduceTransparency || contrast == .increased {
+            content()
+                .frame(height: FloatingToolbarLayout.height)
+                .background(Color(nsColor: .controlBackgroundColor), in: Capsule())
+                .overlay { Capsule().strokeBorder(.primary.opacity(contrast == .increased ? 0.78 : 0.24)) }
+        } else {
+            content()
+                .frame(height: FloatingToolbarLayout.height)
+                .glassEffect(.regular.interactive(), in: .capsule)
+        }
+    }
+
+    private func tabItem(_ tab: BrowserTab, isActive: Bool) -> some View {
+        HStack(spacing: 1) {
+            if isActive {
+                addressField(for: tab)
+            } else {
+                Button {
+                    animateControls { session.select(tab) }
+                } label: {
+                    Text(tab.displayTitle)
+                        .lineLimit(1)
+                        .font(.system(size: 12))
+                        .padding(.leading, 11)
+                        .frame(maxWidth: .infinity, minHeight: 28, alignment: .leading)
+                        .contentShape(.rect)
+                }
+                .buttonStyle(.plain)
+                .help(tab.displayTitle)
+            }
+            iconButton("xmark", "Close \(tab.displayTitle)", width: 24) { close(tab) }
+        }
+        .padding(.trailing, 3)
+        .frame(height: 28)
+    }
+
+    private func iconButton(_ symbol: String, _ label: String, disabled: Bool = false,
+                            width: CGFloat = 32, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Image(systemName: symbol)
+                .font(.system(size: width < 28 ? 9 : 13, weight: .semibold))
+                .frame(width: width, height: width < 28 ? 24 : 30)
+                .contentShape(.rect)
+        }
+        .buttonStyle(.plain)
+        .disabled(disabled)
+        .opacity(disabled ? 0.35 : 1)
+        .help(label)
+        .accessibilityLabel(label)
+    }
+
+    private func openTab() {
+        animateControls {
+            session.newTab()
+            requestedAddressFocus = AddressFocusRequest(tabID: session.active.id, selectAll: false)
+            showsControls = true
+            toolbarExpanded = true
+        }
+    }
+
+    private func cycleTab(forward: Bool) {
+        showTabs { session.cycleTab(forward: forward) }
+    }
+
+    private func handleTabSwipe(_ event: TabSwipeEvent) {
+        switch event {
+        case .changed(let offset):
+            if tabSwitcher == nil {
+                session.active.captureThumbnail()
+                let anchor = session.tabs.firstIndex(where: { $0 === session.active }) ?? 0
+                withAnimation(reduceMotion ? nil : .easeOut(duration: 0.16)) {
+                    tabSwitcher = TabSwitcherState(anchorIndex: anchor, offset: offset)
+                }
+            } else {
+                tabSwitcher?.offset = offset
+            }
+        case .committed(let offset):
+            let anchor = tabSwitcher?.anchorIndex ?? (session.tabs.firstIndex(where: { $0 === session.active }) ?? 0)
+            withAnimation(reduceMotion ? nil : .easeOut(duration: 0.14)) {
+                tabSwitcher = nil
+            }
+            guard !session.tabs.isEmpty else { return }
+            let targetIndex = min(max(anchor + offset, 0), session.tabs.count - 1)
+            let targetTab = session.tabs[targetIndex]
+            if targetTab !== session.active {
+                showTabs { session.select(targetTab) }
+            }
+        case .cancelled:
+            withAnimation(reduceMotion ? nil : .easeOut(duration: 0.14)) {
+                tabSwitcher = nil
+            }
+        }
+    }
+
+    private func showTabs(_ action: () -> Void) {
+        editingTabID = nil
+        requestedAddressFocus = nil
+        animateControls {
+            action()
+            showsControls = true
+            toolbarExpanded = true
+        }
+    }
+
+    private func focusAddress() {
+        requestedAddressFocus = AddressFocusRequest(tabID: session.active.id, selectAll: true)
+        if !showsControls || !tabStripVisible {
+            setToolbarExpanded(true)
+        }
+    }
+
+    private func toggleControls() {
+        if showsControls {
+            collapseToolbar()
+            resetToolbarHover()
+        }
+        showsControls.toggle()
+    }
+
+    private func recenterToolbar() {
+        animateControls {
+            toolbarAnchor = FloatingToolbarLayout.bottomCenter
+            showsControls = true
+        }
+    }
+
+    private func toggleToolbarExpansion() {
+        setToolbarExpanded(!tabStripVisible)
+    }
+
+    private func collapseToolbar() {
+        setToolbarExpanded(false)
+    }
+
+    private func pageDidScroll() {
+        if tabStripVisible && !tabStripPinned { collapseToolbar() }
+    }
+
+    private func updateToolbarHover() async {
+        guard let pointerOverToolbar else { return }
+        if pointerOverToolbar {
+            guard showsControls, session.active.page.fullscreenState == .notInFullscreen else { return }
+            animateControls { toolbarExpanded = true }
+        } else {
+            try? await Task.sleep(for: .milliseconds(180))
+            guard !Task.isCancelled && self.pointerOverToolbar == false && !tabStripPinned else { return }
+            animateControls { toolbarExpanded = false }
+        }
+    }
+
+    private func resetToolbarHover() {
+        pointerOverToolbar = nil
+    }
+
+    private func setToolbarExpanded(_ expanded: Bool) {
+        if !expanded {
+            editingTabID = nil
+            requestedAddressFocus = nil
+        }
+        animateControls {
+            toolbarExpanded = expanded
+            if expanded { showsControls = true }
+        }
+    }
+
+    private func close(_ tab: BrowserTab) {
+        animateControls { session.close(tab) }
+    }
+
+    private func bookmark(_ tab: BrowserTab) {
+        guard let url = tab.page.url else { return }
+        session.library.addBookmark(title: tab.displayTitle, url: url)
+    }
+
+    private func animateControls(_ action: () -> Void) {
+        withAnimation(reduceMotion ? nil : .spring(response: 0.34, dampingFraction: 0.85), action)
+    }
+}
+
+struct BrowserActions {
+    let focusAddress: () -> Void
+    let toggleControls: () -> Void
+    let toggleToolbarExpansion: (() -> Void)?
+    let recenterToolbar: () -> Void
+    let newTab: () -> Void
+    let closeTab: () -> Void
+    let nextTab: (() -> Void)?
+    let previousTab: (() -> Void)?
+    let reload: () -> Void
+    let zoomIn: (() -> Void)?
+    let zoomOut: (() -> Void)?
+    let resetZoom: (() -> Void)?
+    let openStartPage: () -> Void
+    let bookmarkPage: (() -> Void)?
+}
+
+extension FocusedValues {
+    @Entry var browserActions: BrowserActions?
+}

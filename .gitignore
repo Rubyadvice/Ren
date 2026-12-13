@@ -1,0 +1,14 @@
+# macOS / Finder
+.DS_Store
+
+# Local build outputs
+Ren.app/
+.build-lock/
+
+# Xcode user-specific & build artifacts
+**/xcuserdata/
+DerivedData/
+*.xcarchive
+*.ipa
+*.dSYM.zip
+*.dSYM

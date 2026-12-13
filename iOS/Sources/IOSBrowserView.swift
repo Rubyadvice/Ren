@@ -1,0 +1,501 @@
+import SwiftUI
+import UIKit
+import WebKit
+
+private struct IOSTabSwitcherState: Equatable {
+    let anchorIndex: Int
+    var offset: Int
+}
+
+private enum ToolbarGestureMode {
+    case undecided
+    case tabSwipe
+    case verticalDrag
+}
+
+struct IOSBrowserView: View {
+    @State private var session: BrowserSession
+    @State private var address = ""
+    @State private var toolbarExpanded = true
+    @State private var toolbarAtTop = false
+    @State private var verticalDragOffset: CGFloat = 0
+    @State private var gestureMode: ToolbarGestureMode = .undecided
+    @State private var tabSwitcher: IOSTabSwitcherState?
+    @State private var showingTabGrid = false
+    @State private var showingSettings = false
+    @FocusState private var editingAddress: Bool
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
+    @Environment(\.colorSchemeContrast) private var contrast
+
+    private let haptics = UISelectionFeedbackGenerator()
+
+    init(library: BrowserLibrary) {
+        _session = State(initialValue: BrowserSession(library: library))
+    }
+
+    private var tabStripPinned: Bool {
+        session.active.isOnStartPage || session.active.isShowingHomepage(session.library.homepage)
+    }
+
+    private var toolbarVisibleExpanded: Bool {
+        tabStripPinned || toolbarExpanded || editingAddress
+    }
+
+    var body: some View {
+        let tab = session.active
+        return pageContent(for: tab)
+            .id(tab.id)
+            .overlay {
+                if tab.page.fullscreenState == .notInFullscreen {
+                    floatingToolbarOverlay(for: tab)
+                }
+            }
+            .overlay {
+                if let tabSwitcher, session.tabs.count > 1, tab.page.fullscreenState == .notInFullscreen {
+                    IOSTabSwitcherOverlay(
+                        tabs: session.tabs,
+                        selectedIndex: tabSwitcher.anchorIndex + tabSwitcher.offset
+                    )
+                    .transition(.opacity.combined(with: .scale(scale: reduceMotion ? 1 : 0.96)))
+                }
+            }
+            .onAppear { session.openInitialPage() }
+            .onChange(of: session.library.crispType) { session.updateCrispType() }
+            .onChange(of: tab.id) {
+                address = tab.address
+                editingAddress = false
+            }
+            .onChange(of: tab.address, initial: true) {
+                if !editingAddress { address = tab.address }
+            }
+            .onChange(of: tab.page.isLoading) { wasLoading, isLoading in
+                if wasLoading && !isLoading && tab.transition.cover != nil {
+                    tab.transition.clear()
+                }
+            }
+            .onChange(of: tab.page.fullscreenState) {
+                if tab.page.fullscreenState != .notInFullscreen {
+                    tabSwitcher = nil
+                    editingAddress = false
+                }
+            }
+            .onChange(of: editingAddress) { _, editing in
+                if editing {
+                    animateControls { toolbarExpanded = true }
+                } else {
+                    address = tab.address
+                }
+            }
+            .sheet(isPresented: $showingTabGrid) {
+                IOSTabGridSheet(
+                    session: session,
+                    onSelect: { selected in
+                        animateControls {
+                            session.select(selected)
+                            toolbarExpanded = true
+                        }
+                    },
+                    onClose: { target in
+                        animateControls { session.close(target) }
+                    },
+                    onNewTab: {
+                        openNewTab()
+                    }
+                )
+            }
+            .sheet(isPresented: $showingSettings) {
+                IOSSettingsView(library: session.library)
+            }
+            .alert("Couldn’t open the page", isPresented: Binding(
+                get: { tab.navigationError != nil },
+                set: { if !$0 { tab.dismissError() } }
+            )) {
+                Button("OK") { tab.dismissError() }
+            } message: {
+                Text(tab.navigationError ?? "")
+            }
+            .alert("Bookmarks", isPresented: Binding(
+                get: { session.library.bookmarkError != nil },
+                set: { if !$0 { session.library.bookmarkError = nil } }
+            )) {
+                Button("OK") { session.library.bookmarkError = nil }
+            } message: {
+                Text(session.library.bookmarkError ?? "")
+            }
+    }
+
+    private func pageContent(for tab: BrowserTab) -> some View {
+        let cover = tab.transition.cover
+        let holdingStartPage = if case .startPage = cover { true } else { false }
+        let showsStartPage = tab.isOnStartPage || holdingStartPage
+        let fade: Animation? = reduceMotion ? nil : .easeInOut(duration: 0.32)
+
+        return ZStack {
+            if showsStartPage {
+                IOSStartPageView(
+                    library: session.library,
+                    openBookmark: tab.visit,
+                    openSettings: { showingSettings = true }
+                )
+                .transition(.asymmetric(insertion: .identity, removal: .opacity))
+            }
+            WebView(tab.page)
+                .webViewElementFullscreenBehavior(.enabled)
+                .webViewOnScrollGeometryChange(for: Int.self, of: {
+                    max(0, Int(($0.contentOffset.y + $0.contentInsets.top).rounded()))
+                }) { previous, current in
+                    guard !tab.page.isLoading, !editingAddress, !tabStripPinned else { return }
+                    if current > previous + 8 && current > 40 && toolbarExpanded {
+                        animateControls { toolbarExpanded = false }
+                    } else if (current + 14 < previous || current <= 10) && !toolbarExpanded {
+                        animateControls { toolbarExpanded = true }
+                    }
+                }
+                .onGeometryChange(for: CGSize.self, of: \.size) {
+                    tab.transition.viewport = CGRect(origin: .zero, size: $0)
+                }
+                .onDisappear { tab.transition.viewport = .zero }
+                .opacity(showsStartPage ? 0 : 1)
+                .allowsHitTesting(!showsStartPage && cover == nil)
+                .accessibilityHidden(showsStartPage || cover != nil)
+                .zIndex(1)
+            if case .webpage(let image) = cover {
+                Image(platformImage: image)
+                    .resizable()
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    .transition(.asymmetric(insertion: .identity, removal: .opacity))
+                    .allowsHitTesting(false)
+                    .accessibilityHidden(true)
+                    .zIndex(2)
+            }
+        }
+        .animation(cover == nil ? fade : nil, value: cover == nil)
+    }
+
+    private func floatingToolbarOverlay(for tab: BrowserTab) -> some View {
+        let dockAtTop = toolbarAtTop && !editingAddress
+        return VStack {
+            if !dockAtTop { Spacer(minLength: 0) }
+            floatingToolbar(for: tab)
+                .padding(.horizontal, 14)
+                .padding(.top, dockAtTop ? 8 : 0)
+                .padding(.bottom, dockAtTop ? 0 : 10)
+                .offset(y: verticalDragOffset)
+            if dockAtTop { Spacer(minLength: 0) }
+        }
+        .animation(reduceMotion ? nil : .spring(response: 0.34, dampingFraction: 0.85), value: dockAtTop)
+    }
+
+    private func floatingToolbar(for tab: BrowserTab) -> some View {
+        let drag = DragGesture(minimumDistance: 10)
+            .onChanged { value in
+                handleToolbarDragChanged(value)
+            }
+            .onEnded { value in
+                handleToolbarDragEnded(value)
+            }
+
+        return surface {
+            if toolbarVisibleExpanded {
+                expandedControls(for: tab)
+            } else {
+                compactControls(for: tab)
+            }
+        }
+        .frame(maxWidth: toolbarVisibleExpanded ? 540 : 250)
+        .contentShape(Capsule())
+        .simultaneousGesture(drag)
+    }
+
+    private func expandedControls(for tab: BrowserTab) -> some View {
+        let isInsecure = !tab.address.isEmpty && !tab.page.hasOnlySecureContent
+            && (tab.page.url?.scheme?.lowercased() == "http" || !tab.page.isLoading)
+        let iconSymbol = tab.address.isEmpty ? "magnifyingglass" : (isInsecure ? "exclamationmark.triangle" : "lock")
+        let iconColor: Color = isInsecure ? .orange : .secondary
+
+        return HStack(spacing: 4) {
+            if !editingAddress {
+                iconButton("chevron.left", "Back", disabled: tab.page.backForwardList[-1] == nil) {
+                    tab.move(-1)
+                }
+                if tab.page.backForwardList[1] != nil {
+                    iconButton("chevron.right", "Forward") {
+                        tab.move(1)
+                    }
+                }
+            }
+
+            HStack(spacing: 6) {
+                Image(systemName: iconSymbol)
+                    .font(.system(size: 12, weight: .semibold))
+                    .foregroundStyle(iconColor)
+                    .accessibilityLabel(isInsecure ? "Connection is not secure" : "")
+                    .accessibilityHidden(!isInsecure)
+
+                TextField("Search or enter URL", text: $address)
+                    .font(.system(size: 15))
+                    .textInputAutocapitalization(.never)
+                    .autocorrectionDisabled()
+                    .keyboardType(.webSearch)
+                    .submitLabel(.go)
+                    .focused($editingAddress)
+                    .accessibilityLabel("Address and search, \(tab.displayTitle)")
+                    .onSubmit {
+                        guard let url = BrowserSession.destination(for: address) else { return }
+                        editingAddress = false
+                        tab.visit(url)
+                    }
+
+                if editingAddress {
+                    if !address.isEmpty {
+                        Button {
+                            address = ""
+                        } label: {
+                            Image(systemName: "xmark.circle.fill")
+                                .font(.system(size: 14))
+                                .foregroundStyle(.secondary)
+                        }
+                        .accessibilityLabel("Clear address")
+                    }
+                    Button("Cancel") {
+                        editingAddress = false
+                        address = tab.address
+                    }
+                    .font(.system(size: 14, weight: .medium))
+                } else {
+                    iconButton(tab.page.isLoading ? "xmark" : "arrow.clockwise",
+                               tab.page.isLoading ? "Stop Loading" : "Reload", width: 28) {
+                        tab.reloadOrStop()
+                    }
+                }
+            }
+            .padding(.horizontal, 10)
+            .frame(height: 36)
+            .background(.primary.opacity(0.07), in: Capsule())
+
+            if !editingAddress {
+                Button {
+                    session.active.captureThumbnail()
+                    showingTabGrid = true
+                } label: {
+                    Text("\(session.tabs.count)")
+                        .font(.system(size: 12, weight: .bold))
+                        .monospacedDigit()
+                        .frame(minWidth: 22, minHeight: 22)
+                        .padding(.horizontal, 4)
+                        .overlay {
+                            RoundedRectangle(cornerRadius: 6)
+                                .strokeBorder(.primary.opacity(0.65), lineWidth: 1.5)
+                        }
+                        .frame(width: 34, height: 34)
+                        .contentShape(.rect)
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("\(session.tabs.count) open tabs")
+
+                toolbarMenu(for: tab)
+            }
+        }
+        .padding(.horizontal, 8)
+    }
+
+    private func compactControls(for tab: BrowserTab) -> some View {
+        HStack(spacing: 4) {
+            iconButton("chevron.left", "Back", disabled: tab.page.backForwardList[-1] == nil) {
+                tab.move(-1)
+            }
+            Button {
+                animateControls { toolbarExpanded = true }
+            } label: {
+                HStack(spacing: 6) {
+                    Image(systemName: tab.isOnStartPage ? "magnifyingglass" : "globe")
+                        .font(.system(size: 11, weight: .semibold))
+                        .foregroundStyle(.secondary)
+                    Text(tab.page.url?.host() ?? "Search or enter URL")
+                        .font(.system(size: 13, weight: .semibold))
+                        .lineLimit(1)
+                        .truncationMode(.middle)
+                }
+                .frame(maxWidth: .infinity, minHeight: 34)
+                .contentShape(.rect)
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel("Expand toolbar, \(tab.displayTitle)")
+        }
+        .padding(.horizontal, 8)
+    }
+
+    private func toolbarMenu(for tab: BrowserTab) -> some View {
+        let canBookmark = tab.page.url.flatMap { BrowserLibrary.webURL($0.absoluteString) } != nil
+        return Menu {
+            Button("New Tab", systemImage: "plus") { openNewTab() }
+            Button("Home", systemImage: "house") {
+                animateControls {
+                    session.goHome()
+                    toolbarExpanded = true
+                }
+            }
+            Button("Start Page", systemImage: "square.grid.2x2") {
+                animateControls {
+                    tab.showStartPage()
+                    toolbarExpanded = true
+                }
+            }
+            if canBookmark, let url = tab.page.url {
+                Button("Bookmark This Page", systemImage: "bookmark") {
+                    session.library.addBookmark(title: tab.displayTitle, url: url)
+                }
+            }
+
+            if !tab.isOnStartPage {
+                Divider()
+                Menu("Zoom (\(tab.zoomPercent)%)", systemImage: "textformat.size") {
+                    Button("Zoom In", systemImage: "plus.magnifyingglass") {
+                        tab.setZoom(tab.zoomPercent + 10)
+                    }
+                    .disabled(tab.zoomPercent >= 200)
+                    Button("Zoom Out", systemImage: "minus.magnifyingglass") {
+                        tab.setZoom(tab.zoomPercent - 10)
+                    }
+                    .disabled(tab.zoomPercent <= 50)
+                    Button("Actual Size (100%)", systemImage: "1.magnifyingglass") {
+                        tab.setZoom(100)
+                    }
+                    .disabled(tab.zoomPercent == 100)
+                }
+            }
+
+            Divider()
+            Button(toolbarAtTop ? "Move Toolbar to Bottom" : "Move Toolbar to Top",
+                   systemImage: toolbarAtTop ? "arrow.down.to.line" : "arrow.up.to.line") {
+                animateControls { toolbarAtTop.toggle() }
+            }
+            Button("Settings", systemImage: "gearshape") {
+                showingSettings = true
+            }
+        } label: {
+            Image(systemName: "ellipsis")
+                .font(.system(size: 15, weight: .semibold))
+                .foregroundStyle(.secondary)
+                .frame(width: 34, height: 34)
+                .contentShape(.rect)
+        }
+        .accessibilityLabel("Browser menu")
+    }
+
+    @ViewBuilder
+    private func surface<Content: View>(@ViewBuilder _ content: () -> Content) -> some View {
+        if reduceTransparency || contrast == .increased {
+            content()
+                .frame(height: 50)
+                .background(Color(uiColor: .secondarySystemBackground), in: Capsule())
+                .overlay {
+                    Capsule().strokeBorder(.primary.opacity(contrast == .increased ? 0.78 : 0.24))
+                }
+                .shadow(color: .black.opacity(0.18), radius: 14, y: 6)
+        } else {
+            content()
+                .frame(height: 50)
+                .glassEffect(.regular.interactive(), in: .capsule)
+        }
+    }
+
+    private func iconButton(_ symbol: String, _ label: String, disabled: Bool = false,
+                            width: CGFloat = 34, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Image(systemName: symbol)
+                .font(.system(size: width < 30 ? 12 : 14, weight: .semibold))
+                .frame(width: width, height: 34)
+                .contentShape(.rect)
+        }
+        .buttonStyle(.plain)
+        .disabled(disabled)
+        .opacity(disabled ? 0.35 : 1)
+        .accessibilityLabel(label)
+    }
+
+    private func handleToolbarDragChanged(_ value: DragGesture.Value) {
+        guard !editingAddress else { return }
+        let dx = value.translation.width
+        let dy = value.translation.height
+
+        if gestureMode == .undecided {
+            if session.tabs.count > 1 && abs(dx) >= 14 && abs(dx) > abs(dy) * 1.4 {
+                gestureMode = .tabSwipe
+                haptics.prepare()
+                session.active.captureThumbnail()
+                let anchor = session.tabs.firstIndex(where: { $0 === session.active }) ?? 0
+                withAnimation(reduceMotion ? nil : .easeOut(duration: 0.16)) {
+                    tabSwitcher = IOSTabSwitcherState(anchorIndex: anchor, offset: 0)
+                }
+            } else if abs(dy) >= 16 && abs(dy) > abs(dx) * 1.4 {
+                gestureMode = .verticalDrag
+            }
+        }
+
+        switch gestureMode {
+        case .tabSwipe:
+            let step = Int((dx / 64).rounded())
+            if let current = tabSwitcher, current.offset != step {
+                let anchor = current.anchorIndex
+                let clampedPrevious = min(max(anchor + current.offset, 0), session.tabs.count - 1)
+                let clampedNext = min(max(anchor + step, 0), session.tabs.count - 1)
+                tabSwitcher?.offset = step
+                if clampedPrevious != clampedNext {
+                    haptics.selectionChanged()
+                }
+            }
+        case .verticalDrag:
+            verticalDragOffset = dy * 0.65
+        case .undecided:
+            break
+        }
+    }
+
+    private func handleToolbarDragEnded(_ value: DragGesture.Value) {
+        let mode = gestureMode
+        gestureMode = .undecided
+
+        switch mode {
+        case .tabSwipe:
+            let anchor = tabSwitcher?.anchorIndex ?? (session.tabs.firstIndex(where: { $0 === session.active }) ?? 0)
+            let offset = tabSwitcher?.offset ?? 0
+            withAnimation(reduceMotion ? nil : .easeOut(duration: 0.14)) {
+                tabSwitcher = nil
+            }
+            guard !session.tabs.isEmpty else { return }
+            let targetIndex = min(max(anchor + offset, 0), session.tabs.count - 1)
+            let targetTab = session.tabs[targetIndex]
+            if targetTab !== session.active {
+                animateControls {
+                    session.select(targetTab)
+                    toolbarExpanded = true
+                }
+            }
+        case .verticalDrag:
+            let predictedY = value.predictedEndTranslation.height
+            animateControls {
+                if !toolbarAtTop && predictedY < -90 {
+                    toolbarAtTop = true
+                } else if toolbarAtTop && predictedY > 90 {
+                    toolbarAtTop = false
+                }
+                verticalDragOffset = 0
+            }
+        case .undecided:
+            verticalDragOffset = 0
+        }
+    }
+
+    private func openNewTab() {
+        animateControls {
+            session.newTab()
+            toolbarExpanded = true
+        }
+    }
+
+    private func animateControls(_ action: () -> Void) {
+        withAnimation(reduceMotion ? nil : .spring(response: 0.34, dampingFraction: 0.85), action)
+    }
+}
