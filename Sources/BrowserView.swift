@@ -235,6 +235,30 @@ struct BrowserView: View {
             .buttonStyle(.plain)
             .help("Expand toolbar")
             .accessibilityLabel("Expand toolbar, \(tab.displayTitle)")
+
+            if session.tabs.count > 1 {
+                Button {
+                    setToolbarExpanded(true)
+                } label: {
+                    Text("\(session.tabs.count)")
+                        .font(.system(size: 11, weight: .semibold))
+                        .monospacedDigit()
+                        .foregroundStyle(.secondary)
+                        .padding(.horizontal, 6)
+                        .frame(minWidth: 20, minHeight: 20)
+                        .background(.primary.opacity(contrast == .increased ? 0.16 : 0.10), in: Capsule())
+                        .overlay {
+                            if contrast == .increased {
+                                Capsule().strokeBorder(.primary.opacity(0.45), lineWidth: 1)
+                            }
+                        }
+                        .frame(minHeight: 32)
+                        .contentShape(.rect)
+                }
+                .buttonStyle(.plain)
+                .help("\(session.tabs.count) open tabs")
+                .accessibilityLabel("\(session.tabs.count) open tabs, expand toolbar")
+            }
         }
     }
 

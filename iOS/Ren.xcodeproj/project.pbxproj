@@ -27,7 +27,7 @@
 		1F3424574B379937B029B40B /* IOSBrowserView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = IOSBrowserView.swift; sourceTree = "<group>"; };
 		3068081E0DC2FBB66850AA1E /* Assets.xcassets */ = {isa = PBXFileReference; lastKnownFileType = folder.assetcatalog; path = Assets.xcassets; sourceTree = "<group>"; };
 		3C8762688EFC5D00189FCEBA /* IOSStartPageView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = IOSStartPageView.swift; sourceTree = "<group>"; };
-		50117FC5919F9F6EF79F15D3 /* Ren.app */ = {isa = PBXFileReference; includeInIndex = 0; lastKnownFileType = wrapper.application; path = Ren.app; sourceTree = BUILT_PRODUCTS_DIR; };
+		50117FC5919F9F6EF79F15D3 /* Ren.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = Ren.app; sourceTree = BUILT_PRODUCTS_DIR; };
 		502ADFCFE975AE41DF78911E /* FloatingToolbarLayout.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = FloatingToolbarLayout.swift; path = ../Sources/FloatingToolbarLayout.swift; sourceTree = "<group>"; };
 		589207CD55DFC4080A2A2480 /* BrowserLibrary.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = BrowserLibrary.swift; path = ../Sources/BrowserLibrary.swift; sourceTree = "<group>"; };
 		693C9067D4A376C20B7D7821 /* PlatformImage.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = PlatformImage.swift; path = ../Sources/PlatformImage.swift; sourceTree = "<group>"; };
@@ -192,7 +192,7 @@
 				CODE_SIGN_IDENTITY = "iPhone Developer";
 				GENERATE_INFOPLIST_FILE = YES;
 				INFOPLIST_FILE = Resources/Info.plist;
-				INFOPLIST_KEY_CFBundleDisplayName = Ren;
+				INFOPLIST_KEY_CFBundleDisplayName = "Ren Browser";
 				INFOPLIST_KEY_UIApplicationSceneManifest_Generation = YES;
 				INFOPLIST_KEY_UILaunchScreen_Generation = YES;
 				INFOPLIST_KEY_UISupportedInterfaceOrientations = "UIInterfaceOrientationPortrait UIInterfaceOrientationLandscapeLeft UIInterfaceOrientationLandscapeRight";
@@ -283,7 +283,7 @@
 				CODE_SIGN_IDENTITY = "iPhone Developer";
 				GENERATE_INFOPLIST_FILE = YES;
 				INFOPLIST_FILE = Resources/Info.plist;
-				INFOPLIST_KEY_CFBundleDisplayName = Ren;
+				INFOPLIST_KEY_CFBundleDisplayName = "Ren Browser";
 				INFOPLIST_KEY_UIApplicationSceneManifest_Generation = YES;
 				INFOPLIST_KEY_UILaunchScreen_Generation = YES;
 				INFOPLIST_KEY_UISupportedInterfaceOrientations = "UIInterfaceOrientationPortrait UIInterfaceOrientationLandscapeLeft UIInterfaceOrientationLandscapeRight";

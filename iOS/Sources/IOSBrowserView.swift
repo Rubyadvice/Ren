@@ -322,6 +322,32 @@ struct IOSBrowserView: View {
             }
             .buttonStyle(.plain)
             .accessibilityLabel("Expand toolbar, \(tab.displayTitle)")
+
+            if session.tabs.count > 1 {
+                Button {
+                    session.active.captureThumbnail()
+                    showingTabGrid = true
+                } label: {
+                    Text("\(session.tabs.count)")
+                        .font(.system(size: 11, weight: .semibold))
+                        .monospacedDigit()
+                        .foregroundStyle(.secondary)
+                        .padding(.horizontal, 6)
+                        .frame(minWidth: 20, minHeight: 20)
+                        .background(.primary.opacity(contrast == .increased ? 0.16 : 0.10), in: Capsule())
+                        .overlay {
+                            if contrast == .increased {
+                                Capsule().strokeBorder(.primary.opacity(0.45), lineWidth: 1)
+                            }
+                        }
+                        .frame(minHeight: 34)
+                        .contentShape(.rect)
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("\(session.tabs.count) open tabs")
+            }
+
+            toolbarMenu(for: tab)
         }
         .padding(.horizontal, 8)
     }
