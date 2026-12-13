@@ -26,7 +26,8 @@ struct TrackpadTabSwipe {
     private var distance: CGFloat = 0
     private var lastReportedOffset: Int?
 
-    var ownsScroll: Bool { !starts.isEmpty && !rejected }
+    var ownsScroll: Bool { isActive }
+    var hasCandidate: Bool { !starts.isEmpty || rejected }
     var isActive: Bool { horizontal && !rejected }
 
     mutating func update(_ points: [AnyHashable: CGPoint], ended: Bool, settings: TabSwipeSettings) -> TabSwipeEvent? {
@@ -106,11 +107,13 @@ struct TrackpadTabSwipe {
 struct TabSwipeMonitor: NSViewRepresentable {
     let settings: TabSwipeSettings
     let available: Bool
+    let onScrolling: (Bool) -> Void
     let onEvent: (TabSwipeEvent) -> Void
 
     func makeNSView(context: Context) -> TouchView { TouchView() }
 
     func updateNSView(_ view: TouchView, context: Context) {
+        view.onScrolling = onScrolling
         view.configure(settings: settings, available: available, onEvent: onEvent)
     }
 
@@ -122,11 +125,14 @@ struct TabSwipeMonitor: NSViewRepresentable {
         private weak var touchHost: NSView?
         private var addedIndirectTouches = false
         private var suppressMomentumScroll = false
+        var onScrolling: ((Bool) -> Void)?
+        private var idleTimer: Timer?
         private var swipe = TrackpadTabSwipe()
 
         override func hitTest(_ point: NSPoint) -> NSView? { nil }
 
         func configure(settings: TabSwipeSettings, available: Bool, onEvent: @escaping (TabSwipeEvent) -> Void) {
+            if self.settings.enabled != settings.enabled { stopMonitoring() }
             if self.settings != settings || self.available != available {
                 cancelActiveSwipe()
             }
@@ -147,25 +153,49 @@ struct TabSwipeMonitor: NSViewRepresentable {
         }
 
         private func refreshMonitor() {
-            guard settings.enabled, available, let window, let contentView = window.contentView else {
+            guard available, let window, let contentView = window.contentView else {
                 stopMonitoring()
                 return
             }
             guard monitor == nil || touchHost !== contentView else { return }
             stopMonitoring()
             touchHost = contentView
-            addedIndirectTouches = !contentView.allowedTouchTypes.contains(.indirect)
-            contentView.allowedTouchTypes.insert(.indirect)
+            addedIndirectTouches = settings.enabled && !contentView.allowedTouchTypes.contains(.indirect)
+            if addedIndirectTouches { contentView.allowedTouchTypes.insert(.indirect) }
             NotificationCenter.default.addObserver(self, selector: #selector(resetSwipe(_:)),
                                                    name: NSWindow.didResignKeyNotification, object: window)
-            monitor = NSEvent.addLocalMonitorForEvents(matching: [.gesture, .scrollWheel, .leftMouseDown]) { [weak self] event in
+            let mask: NSEvent.EventTypeMask = settings.enabled ? [.gesture, .scrollWheel, .leftMouseDown] : .scrollWheel
+            monitor = NSEvent.addLocalMonitorForEvents(matching: mask) { [weak self] event in
                 guard let self, let window = self.window, window.isKeyWindow,
                       event.window == nil || event.window === window else { return event }
                 return handle(event) ? nil : event
             }
         }
 
+        // One timer per burst, including momentum. Only the edges reach SwiftUI.
+        private func wheelMoved() {
+            if let idleTimer {
+                idleTimer.fireDate = Date(timeIntervalSinceNow: 0.15)
+                return
+            }
+            let timer = Timer(timeInterval: 0.15, target: self, selector: #selector(settled),
+                              userInfo: nil, repeats: false)
+            idleTimer = timer
+            RunLoop.main.add(timer, forMode: .common)
+            onScrolling?(true)
+        }
+
+        @objc private func settled() {
+            guard let timer = idleTimer else { return }
+            timer.invalidate()
+            idleTimer = nil
+            onScrolling?(false)
+        }
+
         private func stopMonitoring() {
+            if idleTimer != nil {
+                Task { @MainActor [weak self] in self?.settled() }
+            }
             if let monitor { NSEvent.removeMonitor(monitor) }
             monitor = nil
             if let window {
@@ -179,6 +209,7 @@ struct TabSwipeMonitor: NSViewRepresentable {
         }
 
         private func cancelActiveSwipe() {
+            suppressMomentumScroll = false
             if let event = swipe.cancelIfActive() {
                 onEvent?(event)
             }
@@ -195,6 +226,7 @@ struct TabSwipeMonitor: NSViewRepresentable {
                     return false
                 }
                 let active = touches.filter { !$0.phase.intersection(.touching).isEmpty }
+                if active.count < 3 && !swipe.hasCandidate { return false }
                 let points = active.reduce(into: [AnyHashable: CGPoint]()) { points, touch in
                     guard let identity = touch.identity as? AnyHashable else { return }
                     points[identity] = CGPoint(x: touch.normalizedPosition.x * touch.deviceSize.width,
@@ -202,13 +234,15 @@ struct TabSwipeMonitor: NSViewRepresentable {
                 }
                 let ended = touches.contains { $0.phase.contains(.ended) }
                 if let swipeEvent = swipe.update(points, ended: ended, settings: settings) {
-                    suppressMomentumScroll = true
+                    suppressMomentumScroll = swipeEvent != .cancelled
                     onEvent?(swipeEvent)
                 }
                 return false
             case .scrollWheel:
-                guard event.hasPreciseScrollingDeltas else { return false }
-                if swipe.ownsScroll {
+                if !event.hasPreciseScrollingDeltas || event.phase.contains(.began) {
+                    suppressMomentumScroll = false
+                }
+                if event.hasPreciseScrollingDeltas && swipe.ownsScroll {
                     return true
                 }
                 if suppressMomentumScroll {
@@ -218,8 +252,9 @@ struct TabSwipeMonitor: NSViewRepresentable {
                         }
                         return true
                     }
-                    suppressMomentumScroll = false
+                    if !event.phase.contains(.ended) { suppressMomentumScroll = false }
                 }
+                if event.scrollingDeltaY != 0 || event.scrollingDeltaX != 0 { wheelMoved() }
                 return false
             default:
                 cancelActiveSwipe()

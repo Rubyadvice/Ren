@@ -56,6 +56,16 @@ struct BrowserSettingsView: View {
             } header: {
                 Text("Bookmarks")
             }
+
+            Section {
+                Toggle("Async image decoding (Smooth Scroll)", isOn: $library.scrollBoostEnabled)
+                Toggle("Block heavy ad & tracker scripts", isOn: $library.trackerBlockingEnabled)
+                Text("Decodes images off the scroll paint path and blocks common third-party ad and session-replay scripts using WebKit’s native content blocker.")
+                    .font(.callout)
+                    .foregroundStyle(.secondary)
+            } header: {
+                Text("Performance")
+            }
         }
         .formStyle(.grouped)
     }
@@ -94,6 +104,11 @@ struct BrowserSettingsView: View {
                 } maximumValueLabel: {
                     Text("\(library.crispType.strokeBoost, format: .number.precision(.fractionLength(2))) px")
                         .monospacedDigit()
+                }
+                if library.crispType.strokeBoost > 0 {
+                    Text("Text weight boost draws every letter twice and slows scrolling on text-heavy pages.")
+                        .font(.callout)
+                        .foregroundStyle(.secondary)
                 }
                 Picker("Body text size", selection: $library.crispType.bodySize) {
                     ForEach(CrispType.bodySizes, id: \.self) { size in

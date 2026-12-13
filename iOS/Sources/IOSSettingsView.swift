@@ -17,6 +17,7 @@ struct IOSSettingsView: View {
             Form {
                 homepageSection
                 bookmarksSection
+                performanceSection
                 crispTypeSection
             }
             .navigationTitle("Settings")
@@ -73,6 +74,17 @@ struct IOSSettingsView: View {
         }
     }
 
+    private var performanceSection: some View {
+        Section {
+            Toggle("Async image decoding (Smooth Scroll)", isOn: $library.scrollBoostEnabled)
+            Toggle("Block heavy ad & tracker scripts", isOn: $library.trackerBlockingEnabled)
+        } header: {
+            Text("Performance")
+        } footer: {
+            Text("Decodes images off the scroll paint path and blocks common third-party ad and session-replay scripts using WebKit’s native content blocker.")
+        }
+    }
+
     private var crispTypeSection: some View {
         let preset = Binding<CrispType.Preset?>(
             get: { library.crispType.preset },
@@ -114,6 +126,11 @@ struct IOSSettingsView: View {
                         .foregroundStyle(.secondary)
                 }
                 Slider(value: $library.crispType.strokeBoost, in: 0...0.3, step: 0.05)
+                if library.crispType.strokeBoost > 0 {
+                    Text("Text weight boost draws every letter twice and slows scrolling on text-heavy pages.")
+                        .font(.footnote)
+                        .foregroundStyle(.secondary)
+                }
             }
             .disabled(!library.crispType.enabled)
 

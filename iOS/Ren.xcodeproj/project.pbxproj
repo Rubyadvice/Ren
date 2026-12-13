@@ -19,15 +19,19 @@
 		A1164B61E7AC7754595F0508 /* Start.html in Resources */ = {isa = PBXBuildFile; fileRef = FC6F348BF5ABD37B87C8A887 /* Start.html */; };
 		A2C9B9581A5E8DB6C5E6DA11 /* Assets.xcassets in Resources */ = {isa = PBXBuildFile; fileRef = 3068081E0DC2FBB66850AA1E /* Assets.xcassets */; };
 		A3381E85B8BBC2F771595B71 /* IOSStartPageView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 3C8762688EFC5D00189FCEBA /* IOSStartPageView.swift */; };
+		A78C1867909B7C0F97B5FFD4 /* WebPerformanceBoost.swift in Sources */ = {isa = PBXBuildFile; fileRef = 4AA2BD9405692A60DEE8B011 /* WebPerformanceBoost.swift */; };
 		AD1A97BF9821DCD14E7588F1 /* CrispType.swift in Sources */ = {isa = PBXBuildFile; fileRef = F4A7BFC47ECEE7657C33B47D /* CrispType.swift */; };
+		E3845638598ED94E9FBAEA87 /* WebViewTuning.swift in Sources */ = {isa = PBXBuildFile; fileRef = 3670F134EF10A76A453EEA8E /* WebViewTuning.swift */; };
 		F4053F6D421AD17F564BA2E2 /* FloatingToolbarLayout.swift in Sources */ = {isa = PBXBuildFile; fileRef = 502ADFCFE975AE41DF78911E /* FloatingToolbarLayout.swift */; };
 /* End PBXBuildFile section */
 
 /* Begin PBXFileReference section */
 		1F3424574B379937B029B40B /* IOSBrowserView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = IOSBrowserView.swift; sourceTree = "<group>"; };
 		3068081E0DC2FBB66850AA1E /* Assets.xcassets */ = {isa = PBXFileReference; lastKnownFileType = folder.assetcatalog; path = Assets.xcassets; sourceTree = "<group>"; };
+		3670F134EF10A76A453EEA8E /* WebViewTuning.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = WebViewTuning.swift; path = ../Sources/WebViewTuning.swift; sourceTree = "<group>"; };
 		3C8762688EFC5D00189FCEBA /* IOSStartPageView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = IOSStartPageView.swift; sourceTree = "<group>"; };
-		50117FC5919F9F6EF79F15D3 /* Ren.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = Ren.app; sourceTree = BUILT_PRODUCTS_DIR; };
+		4AA2BD9405692A60DEE8B011 /* WebPerformanceBoost.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = WebPerformanceBoost.swift; path = ../Sources/WebPerformanceBoost.swift; sourceTree = "<group>"; };
+		50117FC5919F9F6EF79F15D3 /* Ren.app */ = {isa = PBXFileReference; includeInIndex = 0; lastKnownFileType = wrapper.application; path = Ren.app; sourceTree = BUILT_PRODUCTS_DIR; };
 		502ADFCFE975AE41DF78911E /* FloatingToolbarLayout.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = FloatingToolbarLayout.swift; path = ../Sources/FloatingToolbarLayout.swift; sourceTree = "<group>"; };
 		589207CD55DFC4080A2A2480 /* BrowserLibrary.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = BrowserLibrary.swift; path = ../Sources/BrowserLibrary.swift; sourceTree = "<group>"; };
 		693C9067D4A376C20B7D7821 /* PlatformImage.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = PlatformImage.swift; path = ../Sources/PlatformImage.swift; sourceTree = "<group>"; };
@@ -79,6 +83,8 @@
 				CFFC05DD105FEDD4C965BA43 /* PageTransition.swift */,
 				693C9067D4A376C20B7D7821 /* PlatformImage.swift */,
 				FC6F348BF5ABD37B87C8A887 /* Start.html */,
+				4AA2BD9405692A60DEE8B011 /* WebPerformanceBoost.swift */,
+				3670F134EF10A76A453EEA8E /* WebViewTuning.swift */,
 			);
 			name = Shared;
 			sourceTree = "<group>";
@@ -179,6 +185,8 @@
 				A02EAAC295B15EDE2F5A6E88 /* PageTransition.swift in Sources */,
 				149C65B8531E85BC216C31E7 /* PlatformImage.swift in Sources */,
 				1F2DC671974243123CDF8C13 /* RenIOSApp.swift in Sources */,
+				A78C1867909B7C0F97B5FFD4 /* WebPerformanceBoost.swift in Sources */,
+				E3845638598ED94E9FBAEA87 /* WebViewTuning.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};

@@ -4,6 +4,7 @@ import SwiftUI
 struct StartPageView: View {
     let library: BrowserLibrary
     let openBookmark: (URL) -> Void
+    let openBookmarkInBackground: (URL) -> Void
     @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
     @Environment(\.colorSchemeContrast) private var contrast
 
@@ -53,7 +54,11 @@ struct StartPageView: View {
 
     private func bookmarkTile(_ bookmark: Bookmark) -> some View {
         Button {
-            openBookmark(bookmark.url)
+            if NSApp.currentEvent?.modifierFlags.contains(.command) == true {
+                openBookmarkInBackground(bookmark.url)
+            } else {
+                openBookmark(bookmark.url)
+            }
         } label: {
             HStack(spacing: 10) {
                 Image(systemName: "globe")

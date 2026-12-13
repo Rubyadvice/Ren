@@ -1,0 +1,86 @@
+Series,Workload,Run,Width,Height,Visible,Pixels scrolled,Callbacks/s,Lowest one-second count,Percent seconds below 60,P95 ms,P99 ms,Worst observed ms,Count over 33 ms,Unsampled tail ms
+Baseline,Wikipedia,1,1100,760,True,25827,59.933,59,6.667,17,18,62,1,16
+Baseline,Wikipedia,2,1100,760,True,25799,60.067,60,0.0,17,17,18,0,6
+Baseline,Wikipedia,3,1100,760,True,25789,60.067,60,0.0,17,18,18,0,5
+Baseline,Wikipedia,4,1100,760,True,25781,60.067,60,0.0,17,18,18,0,2
+Baseline,Wikipedia,5,1100,760,True,25800,60.067,60,0.0,17,18,18,0,4
+Baseline,Apple Newsroom,1,1100,760,True,25784,59.867,59,13.333,18,19,49,2,15
+Baseline,Apple Newsroom,2,1100,760,True,25738,60.067,60,0.0,18,18,27,0,1
+Baseline,Apple Newsroom,3,1100,760,True,25744,60.067,60,0.0,18,18,20,0,4
+Baseline,Apple Newsroom,4,1100,760,True,25748,60.067,60,0.0,18,18,18,0,4
+Baseline,Apple Newsroom,5,1100,760,True,25738,60.067,59,6.667,18,18,25,0,3
+Baseline,GitHub WebKit,1,1100,760,True,25864,60.0,60,0.0,18,19,29,0,17
+Baseline,GitHub WebKit,2,1100,760,True,17087,39.933,0,53.333,18,23,4701,3,1
+Baseline,GitHub WebKit,3,1100,760,True,25838,60.067,60,0.0,17,18,18,0,6
+Baseline,GitHub WebKit,4,1100,760,True,25837,60.067,60,0.0,17,18,18,0,5
+Baseline,GitHub WebKit,5,1100,760,True,3031,13.933,0,86.667,17,18,108,2,11401
+Baseline,Unsplash,1,1100,760,True,19,0.2,0,100.0,17,17,17,0,14953
+Baseline,Unsplash,2,1100,760,True,771,7.133,0,100.0,18,30,704,1,12519
+Baseline,Unsplash,3,1100,760,True,769,7.867,0,100.0,17,32,6985,1,6051
+Baseline,Unsplash,4,1100,760,True,12352,26.867,0,86.667,18,47,97,5,8132
+Baseline,Unsplash,5,1100,760,True,25768,59.8,57,6.667,17,18,86,2,2
+Baseline,Text,1,1100,760,True,25814,60.067,60,0.0,17,17,18,0,12
+Baseline,Text,2,1100,760,True,25781,60.067,60,0.0,17,17,21,0,2
+Baseline,Text,3,1100,760,True,25786,60.067,60,0.0,17,18,29,0,1
+Baseline,Text,4,1100,760,True,16183,34.667,0,46.667,17,18,6365,1,3
+Baseline,Text,5,1100,760,True,279,2.733,0,100.0,17,17,17,0,14335
+Baseline,Lazy SVG gallery,1,1100,760,True,25796,60.067,60,0.0,18,18,18,0,1
+Baseline,Lazy SVG gallery,2,1100,760,True,16230,40.8,0,40.0,18,18,4837,1,6
+Baseline,Lazy SVG gallery,3,1100,760,True,25806,60.067,60,0.0,18,18,27,0,6
+Baseline,Lazy SVG gallery,4,1100,760,True,25804,60.067,60,0.0,17,18,19,0,5
+Baseline,Lazy SVG gallery,5,1100,760,True,25829,60.0,60,0.0,17,18,20,0,14
+Baseline,Mixed,1,1100,760,True,25795,60.067,60,0.0,17,18,18,0,5
+Baseline,Mixed,2,1100,760,True,25793,60.067,60,0.0,17,18,24,0,3
+Baseline,Mixed,3,1100,760,True,25801,60.067,60,0.0,17,18,18,0,6
+Baseline,Mixed,4,1100,760,True,1097,10.467,0,86.667,17,18,18,0,12402
+Baseline,Mixed,5,1100,760,True,25799,60.0,59,6.667,17,18,18,0,17
+Candidate,Text,1,1100,760,True,25810,60.067,60,0.0,17,18,25,0,7
+Candidate,Text,2,1100,760,True,25791,60.067,60,0.0,17,18,22,0,2
+Candidate,Text,3,1100,760,True,25780,60.067,60,0.0,18,19,21,0,1
+Candidate,Text,4,1100,760,True,25840,60.0,60,0.0,18,19,22,0,15
+Candidate,Text,5,1100,760,True,25825,59.933,59,13.333,18,20,36,1,2
+Candidate,Lazy SVG gallery,1,1100,760,True,25779,60.0,59,13.333,18,19,24,0,16
+Candidate,Lazy SVG gallery,2,1100,760,True,25852,57.333,53,86.667,27,36,49,17,14
+Candidate,Lazy SVG gallery,3,1100,760,True,25675,58.4,51,26.667,19,35,110,12,17
+Candidate,Lazy SVG gallery,4,1100,760,True,25783,60.067,60,0.0,17,18,18,0,2
+Candidate,Lazy SVG gallery,5,1100,760,True,25824,60.0,60,0.0,18,18,19,0,13
+Candidate,Mixed,1,1100,760,True,25804,60.067,60,0.0,17,18,20,0,7
+Candidate,Mixed,2,1100,760,True,25834,60.0,60,0.0,17,18,18,0,15
+Candidate,Mixed,3,1100,760,True,25791,60.067,60,0.0,17,18,18,0,3
+Candidate,Mixed,4,1100,760,True,25791,60.067,60,0.0,17,18,18,0,4
+Candidate,Mixed,5,1100,760,True,25833,60.0,60,0.0,17,18,18,0,16
+Candidate,Wikipedia,1,1100,760,True,25795,60.067,60,0.0,18,18,26,0,3
+Candidate,Wikipedia,2,1100,760,True,25787,60.067,60,0.0,18,18,18,0,2
+Candidate,Wikipedia,3,1100,760,True,25808,60.067,60,0.0,18,18,18,0,5
+Candidate,Wikipedia,4,1100,760,True,25807,60.067,60,0.0,18,18,18,0,2
+Candidate,Wikipedia,5,1100,760,True,25790,60.067,60,0.0,18,18,18,0,2
+Candidate,Apple Newsroom,1,1100,760,True,25735,59.667,58,20.0,18,21,64,4,10
+Candidate,Apple Newsroom,2,1100,760,True,25746,60.067,60,0.0,18,18,31,0,4
+Candidate,Apple Newsroom,3,1100,760,True,25747,60.067,60,0.0,18,18,19,0,4
+Candidate,Apple Newsroom,4,1100,760,True,25741,60.067,60,0.0,18,18,20,0,4
+Candidate,Apple Newsroom,5,1100,760,True,25775,60.0,60,0.0,18,18,20,0,12
+Candidate,GitHub WebKit,1,1100,760,True,25829,60.067,60,0.0,18,18,24,0,1
+Candidate,GitHub WebKit,2,1100,760,True,25832,60.067,60,0.0,18,19,19,0,1
+Candidate,GitHub WebKit,3,1100,760,True,25900,60.067,59,6.667,19,19,19,0,2
+Candidate,GitHub WebKit,4,1100,760,True,25825,60.0,59,13.333,19,19,20,0,17
+Candidate,GitHub WebKit,5,1100,760,True,25832,60.067,60,0.0,19,19,19,0,5
+Candidate,Unsplash,1,1100,760,True,25598,59.267,56,33.333,18,25,84,6,14
+Candidate,Unsplash,2,1100,760,True,25789,60.0,60,0.0,18,19,20,0,3
+Candidate,Unsplash,3,1100,760,True,25776,60.0,60,0.0,18,19,19,0,2
+Candidate,Unsplash,4,1100,760,True,25793,60.0,60,0.0,18,19,19,0,2
+Candidate,Unsplash,5,1100,760,True,25798,60.0,60,0.0,18,19,19,0,5
+Safari,Text,1,855,937,True,25513,57.067,16,6.667,17,18,748,1,9
+Safari,Text,2,855,937,True,25811,60.067,60,0.0,17,18,18,0,11
+Safari,Text,3,855,937,True,25788,60.067,60,0.0,17,18,22,0,3
+Safari,Text,4,855,937,True,25811,60.067,60,0.0,17,18,18,0,8
+Safari,Text,5,855,937,True,25812,60.067,60,0.0,17,18,18,0,8
+Safari,Lazy SVG gallery,1,855,937,True,25785,60.067,60,0.0,17,18,21,0,2
+Safari,Lazy SVG gallery,2,855,937,True,25817,60.067,60,0.0,17,18,18,0,10
+Safari,Lazy SVG gallery,3,855,937,True,25810,60.067,60,0.0,17,18,18,0,9
+Safari,Lazy SVG gallery,4,855,937,True,25811,60.067,60,0.0,17,18,18,0,8
+Safari,Lazy SVG gallery,5,855,937,True,25803,60.067,60,0.0,17,18,18,0,6
+Safari,Mixed,1,855,937,True,25829,60.0,59,6.667,17,18,49,2,15
+Safari,Mixed,2,855,937,True,25806,60.067,60,0.0,17,18,19,0,8
+Safari,Mixed,3,855,937,True,25801,60.067,60,0.0,17,18,18,0,7
+Safari,Mixed,4,855,937,True,25812,60.067,60,0.0,17,18,18,0,8
+Safari,Mixed,5,855,937,True,25802,60.067,60,0.0,17,18,18,0,6

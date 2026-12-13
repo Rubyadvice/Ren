@@ -12,9 +12,10 @@ final class PageTransition: WebPage.NavigationDeciding {
     }
 
     private(set) var cover: Cover?
+    private(set) var awaitingPresentation = false
     var viewport: CGRect = .zero
     weak var page: WebPage?
-    var onOpenNewTab: ((URL) -> Void)?
+    var onOpenNewTab: ((URL, Bool) -> Void)?
     private var preparation = UUID()
     private var commitTimeout: Task<Void, Never>?
     private var reveal: Task<Void, Never>?
@@ -22,6 +23,7 @@ final class PageTransition: WebPage.NavigationDeciding {
     func holdStartPage() {
         if cover == nil {
             cover = .startPage
+            awaitingPresentation = true
             scheduleCommitTimeout()
         }
     }
@@ -31,7 +33,7 @@ final class PageTransition: WebPage.NavigationDeciding {
         if action.target == nil, !action.shouldPerformDownload,
            let destination = action.request.url,
            ["http", "https"].contains(destination.scheme?.lowercased() ?? "") {
-            onOpenNewTab?(destination)
+            onOpenNewTab?(destination, true)
             return .cancel
         }
 
@@ -51,20 +53,21 @@ final class PageTransition: WebPage.NavigationDeciding {
         guard cover == nil else { return .allow }
         if page.url == nil || page.url?.absoluteString == "about:blank" {
             if destination.absoluteString != "about:blank" {
-                cover = .startPage
-                scheduleCommitTimeout()
+                holdStartPage()
             }
             return .allow
         }
         guard !viewport.isEmpty else { return .allow }
 
+        awaitingPresentation = true
+        scheduleCommitTimeout()
         let capture = UUID()
         preparation = capture
         let representation = WebPage.ExportedContentConfiguration.image(
             region: .rect(viewport), afterScreenUpdates: false
         )
-        if let data = try? await page.exported(as: representation), let image = PlatformImage.fromData(data),
-           preparation == capture, !viewport.isEmpty {
+        if let data = try? await page.exported(as: representation), preparation == capture,
+           !viewport.isEmpty, let image = PlatformImage.fromData(data) {
             cover = .webpage(image)
             scheduleCommitTimeout()
         }
@@ -75,7 +78,7 @@ final class PageTransition: WebPage.NavigationDeciding {
         commitTimeout?.cancel()
         commitTimeout = nil
         reveal?.cancel()
-        guard cover != nil else { return }
+        guard awaitingPresentation else { return }
         reveal = Task { [weak self] in
             try? await Task.sleep(for: .seconds(1.25))
             while !Task.isCancelled {
@@ -102,6 +105,7 @@ final class PageTransition: WebPage.NavigationDeciding {
         reveal = nil
         preparation = UUID()
         cover = nil
+        awaitingPresentation = false
     }
 
     private func scheduleCommitTimeout() {
@@ -124,11 +128,28 @@ final class PageTransition: WebPage.NavigationDeciding {
     private static let essentialsAreReady = """
         const timing = performance.getEntriesByType('navigation')[0];
         if (!document.body || (document.readyState !== 'complete' && !timing?.domContentLoadedEventEnd)) return false;
-        const images = Array.from(document.images).filter(image => {
+        // Keep exact coverage on small pages. Sample the visible surface on long feeds.
+        let candidates = document.images;
+        if (candidates.length > 512) {
+            candidates = new Set();
+            for (let y = 0.5; y < 6; y++) {
+                for (let x = 0.5; x < 5; x++) {
+                    for (const node of document.elementsFromPoint(x * innerWidth / 5, y * innerHeight / 6).slice(0, 8)) {
+                        if (node instanceof HTMLImageElement) candidates.add(node);
+                    }
+                }
+            }
+            if (!candidates.size) return document.readyState === 'complete';
+        }
+        let visible = 0, loaded = 0;
+        const width = innerWidth, height = innerHeight;
+        for (const image of candidates) {
             const rect = image.getBoundingClientRect();
-            return rect.width > 0 && rect.height > 0 && rect.bottom > 0 &&
-                rect.right > 0 && rect.top < innerHeight && rect.left < innerWidth;
-        });
-        return !images.length || images.filter(image => image.complete).length / images.length > 0.90;
+            if (rect.width <= 0 || rect.height <= 0 || rect.bottom <= 0 ||
+                rect.right <= 0 || rect.top >= height || rect.left >= width) continue;
+            visible++;
+            if (image.complete) loaded++;
+        }
+        return !visible || loaded / visible > 0.90;
         """
 }

@@ -10,48 +10,64 @@ final class BrowserTab: Identifiable {
     let page: WebPage
     let transition = PageTransition()
     private(set) var navigationError: String?
-    private(set) var zoomPercent = 100
+    private(set) var zoomPercent: Int
     private(set) var thumbnail: PlatformImage?
     private var navigation: Task<Void, Never>?
     @ObservationIgnored private var navigationObserver: Task<Void, Never>?
-    private var zoomUpdate: Task<Void, Never>?
     private var homepageVisit: (requested: URL, landing: URL)?
     private let pageScripts: WKUserContentController
-    private let zoomWorld = WKContentWorld.world(name: "Ren Page Zoom")
     private let crispTypeWorld = WKContentWorld.world(name: "Ren CrispType")
     private var crispType: CrispType
+    private var scrollBoostEnabled: Bool
+    private var trackerBlockingEnabled: Bool
     private var typographyUpdate: Task<Void, Never>?
     private var thumbnailUpdate: Task<Void, Never>?
+    private var trackerRuleUpdate: Task<Void, Never>?
+    var onThumbnailCapture: ((PlatformImage) -> Void)?
 
-    init(crispType: CrispType = CrispType()) {
+    init(
+        crispType: CrispType = CrispType(),
+        scrollBoostEnabled: Bool = true,
+        trackerBlockingEnabled: Bool = true
+    ) {
         self.crispType = crispType
+        self.scrollBoostEnabled = scrollBoostEnabled
+        self.trackerBlockingEnabled = trackerBlockingEnabled
         var configuration = WebPage.Configuration()
         // Keep WebKit's platform identity and add Safari compatibility tokens.
         let hostVersion = ProcessInfo.processInfo.operatingSystemVersion
         #if os(macOS)
+        zoomPercent = 110
         let safariVersion = Bundle(path: "/Applications/Safari.app")?
             .object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String
             ?? "\(hostVersion.majorVersion).\(hostVersion.minorVersion)"
         configuration.applicationNameForUserAgent = "Version/\(safariVersion) Safari/605.1.15"
         #else
+        zoomPercent = 100
         configuration.applicationNameForUserAgent =
             "Version/\(hostVersion.majorVersion).\(hostVersion.minorVersion) Mobile/15E148 Safari/604.1"
         #endif
         pageScripts = configuration.userContentController
         page = WebPage(configuration: configuration, navigationDecider: transition)
         transition.page = page
+        #if os(macOS)
+        pageScripts.add(ModifiedLinkClicks(transition: transition), contentWorld: ModifiedLinkClicks.world,
+                        name: ModifiedLinkClicks.name)
+        #endif
         configurePageScripts()
+        configureTrackerBlocking()
         navigationObserver = Task { [weak self, page] in
             while !Task.isCancelled {
                 do {
                     for try await event in page.navigations {
                         guard let self, !Task.isCancelled else { return }
                         switch event {
+                        case .startedProvisionalNavigation:
+                            discardThumbnail()
                         case .committed: transition.navigationDidCommit()
                         case .finished:
                             transition.clear()
                             applyCrispType()
-                            if zoomPercent != 100 { applyZoom() }
                             captureThumbnail(delayMilliseconds: 250)
                         default: break
                         }
@@ -108,8 +124,6 @@ final class BrowserTab: Identifiable {
         let next = min(200, max(50, percent))
         guard next != zoomPercent else { return }
         zoomPercent = next
-        configurePageScripts()
-        applyZoom()
     }
 
     func setCrispType(_ settings: CrispType) {
@@ -119,15 +133,24 @@ final class BrowserTab: Identifiable {
         applyCrispType()
     }
 
+    func setPerformanceSettings(scrollBoost: Bool, trackerBlocking: Bool) {
+        if scrollBoostEnabled != scrollBoost {
+            scrollBoostEnabled = scrollBoost
+            configurePageScripts()
+        }
+        if trackerBlockingEnabled != trackerBlocking {
+            trackerBlockingEnabled = trackerBlocking
+            configureTrackerBlocking()
+        }
+    }
+
     private func configurePageScripts() {
         pageScripts.removeAllUserScripts()
-        if zoomPercent != 100 {
-            pageScripts.addUserScript(WKUserScript(
-                source: "((percent) => { \(Self.zoomScript) })(\(zoomPercent));",
-                injectionTime: .atDocumentEnd,
-                forMainFrameOnly: true,
-                in: zoomWorld
-            ))
+        #if os(macOS)
+        pageScripts.addUserScript(ModifiedLinkClicks.script)
+        #endif
+        if scrollBoostEnabled {
+            pageScripts.addUserScript(WebPerformanceBoost.asyncImageDecodeScript)
         }
         let css = crispType.stylesheet
         if !css.isEmpty, let literal = try? JSONEncoder().encode(css) {
@@ -137,6 +160,17 @@ final class BrowserTab: Identifiable {
                 forMainFrameOnly: true,
                 in: crispTypeWorld
             ))
+        }
+    }
+
+    private func configureTrackerBlocking() {
+        trackerRuleUpdate?.cancel()
+        pageScripts.removeAllContentRuleLists()
+        guard trackerBlockingEnabled else { return }
+        trackerRuleUpdate = Task { [weak self] in
+            guard let rules = await WebPerformanceBoost.trackerRuleList(),
+                  let self, !Task.isCancelled, trackerBlockingEnabled else { return }
+            pageScripts.add(rules)
         }
     }
 
@@ -151,72 +185,65 @@ final class BrowserTab: Identifiable {
         }
     }
 
-    func applyZoom() {
-        zoomUpdate?.cancel()
-        guard !isOnStartPage else { return }
-        let percent = zoomPercent
-        zoomUpdate = Task { [weak self] in
-            guard let self, !Task.isCancelled else { return }
-            _ = try? await page.callJavaScript(Self.zoomScript, arguments: ["percent": percent],
-                                               contentWorld: zoomWorld)
-        }
+    @ObservationIgnored weak var owner: BrowserSession?
+    @ObservationIgnored private var previewPending = false
+
+    func discardThumbnail() {
+        suspendThumbnail()
+        previewPending = false
+        thumbnail = nil
     }
 
-    private static let zoomScript = """
-        const root = document.documentElement;
-        if (!root) return;
-        const saved = globalThis.renPageZoom ??= new WeakMap();
-        const previous = saved.get(root);
-        if (percent === 100) {
-            if (!previous) return;
-            if (previous.inline) {
-                root.style.setProperty("zoom", previous.inline, previous.priority);
-            } else {
-                root.style.removeProperty("zoom");
-            }
-            saved.delete(root);
-            return;
-        }
-        if (!previous) {
-            saved.set(root, {
-                inline: root.style.getPropertyValue("zoom"),
-                priority: root.style.getPropertyPriority("zoom"),
-                base: parseFloat(getComputedStyle(root).zoom) || 1
-            });
-        }
-        root.style.setProperty("zoom", String(saved.get(root).base * percent / 100), "important");
-        """
+    func suspendThumbnail() {
+        thumbnailUpdate?.cancel()
+        thumbnailUpdate = nil
+    }
+
+    func resumeThumbnail() {
+        if previewPending { captureThumbnail(delayMilliseconds: 100) }
+    }
 
     func captureThumbnail(delayMilliseconds: Int = 0) {
-        thumbnailUpdate?.cancel()
+        suspendThumbnail()
         guard !isOnStartPage else {
-            thumbnail = nil
+            discardThumbnail()
             return
         }
+        previewPending = true
+        guard owner?.isScrolling != true else { return }
         let viewport = transition.viewport
         guard !viewport.isEmpty else { return }
         let representation = WebPage.ExportedContentConfiguration.image(
-            region: .rect(viewport), afterScreenUpdates: false
+            region: .rect(viewport), snapshotWidth: min(180, viewport.width), afterScreenUpdates: false
         )
+        let previous = owner?.previewTail
         thumbnailUpdate = Task { [weak self] in
+            await previous?.value
+            guard !Task.isCancelled else { return }
             if delayMilliseconds > 0 {
                 try? await Task.sleep(for: .milliseconds(delayMilliseconds))
             }
-            guard let self, !Task.isCancelled, !isOnStartPage else { return }
+            guard let self, !Task.isCancelled, owner?.isScrolling != true,
+                  !page.isLoading, !isOnStartPage, let sourceURL = page.url else { return }
             guard let data = try? await page.exported(as: representation), !Task.isCancelled else { return }
             let cgImage = await Task.detached(priority: .utility) {
                 Self.downscaledThumbnail(from: data, maxPixelSize: 360)
             }.value
-            guard !Task.isCancelled, !isOnStartPage else { return }
+            guard !Task.isCancelled, !isOnStartPage, page.url == sourceURL else { return }
             if let cgImage {
-                thumbnail = PlatformImage.fromCGImage(cgImage)
+                let image = PlatformImage.fromCGImage(cgImage)
+                previewPending = false
+                thumbnail = image
+                onThumbnailCapture?(image)
             }
         }
+        owner?.previewTail = thumbnailUpdate
     }
 
     private nonisolated static func downscaledThumbnail(from data: Data, maxPixelSize: Int) -> CGImage? {
         guard let source = CGImageSourceCreateWithData(data as CFData, nil) else { return nil }
         let options: [CFString: Any] = [
+            kCGImageSourceShouldCacheImmediately: true,
             kCGImageSourceCreateThumbnailFromImageAlways: true,
             kCGImageSourceCreateThumbnailWithTransform: true,
             kCGImageSourceThumbnailMaxPixelSize: maxPixelSize
@@ -230,8 +257,7 @@ final class BrowserTab: Identifiable {
             navigationError = "The browser’s start page could not be opened."
             return
         }
-        thumbnailUpdate?.cancel()
-        thumbnail = nil
+        discardThumbnail()
         runNavigation(holdStartPage: false) { page.load(html: html) }
     }
 
@@ -264,12 +290,11 @@ final class BrowserTab: Identifiable {
     func close() {
         navigation?.cancel()
         navigation = nil
-        zoomUpdate?.cancel()
-        zoomUpdate = nil
         typographyUpdate?.cancel()
         typographyUpdate = nil
-        thumbnailUpdate?.cancel()
-        thumbnailUpdate = nil
+        trackerRuleUpdate?.cancel()
+        trackerRuleUpdate = nil
+        discardThumbnail()
         transition.clear()
         page.stopLoading()
     }
@@ -314,25 +339,79 @@ final class BrowserSession {
     let library: BrowserLibrary
     private(set) var active: BrowserTab
     private(set) var tabs: [BrowserTab]
+    private(set) var isScrolling = false
+    // Each export waits for the previous one, including cancelled exports still inside WebKit.
+    @ObservationIgnored fileprivate var previewTail: Task<Void, Never>?
+    @ObservationIgnored private var previewOrder: [UUID] = []
+    #if os(macOS)
+    @ObservationIgnored private let pressure = DispatchSource.makeMemoryPressureSource(
+        eventMask: [.warning, .critical], queue: .main)
+    #endif
+
+    func setScrolling(_ moving: Bool) {
+        guard moving != isScrolling else { return }
+        isScrolling = moving
+        if moving {
+            for tab in tabs { tab.suspendThumbnail() }
+        } else {
+            active.resumeThumbnail()
+        }
+    }
+
     private var openedInitialPage = false
+    private var cachedHomepage: (url: URL, image: PlatformImage)?
+
+    var homepageThumbnail: PlatformImage? {
+        guard let cachedHomepage, cachedHomepage.url == library.homepage else { return nil }
+        return cachedHomepage.image
+    }
 
     init(library: BrowserLibrary) {
         self.library = library
-        let first = BrowserTab(crispType: library.crispType)
+        let first = BrowserTab(
+            crispType: library.crispType,
+            scrollBoostEnabled: library.scrollBoostEnabled,
+            trackerBlockingEnabled: library.trackerBlockingEnabled
+        )
         active = first
         tabs = [first]
         wireTab(first)
+        #if os(macOS)
+        pressure.setEventHandler { [weak self] in
+            guard let self else { return }
+            cachedHomepage = nil
+            previewOrder.removeAll()
+            for tab in tabs { tab.discardThumbnail() }
+        }
+        pressure.resume()
+        #endif
     }
 
     private func makeTab() -> BrowserTab {
-        let tab = BrowserTab(crispType: library.crispType)
+        let tab = BrowserTab(
+            crispType: library.crispType,
+            scrollBoostEnabled: library.scrollBoostEnabled,
+            trackerBlockingEnabled: library.trackerBlockingEnabled
+        )
         wireTab(tab)
         return tab
     }
 
     private func wireTab(_ tab: BrowserTab) {
-        tab.transition.onOpenNewTab = { [weak self] url in
-            self?.openInNewTab(url)
+        tab.owner = self
+        tab.transition.onOpenNewTab = { [weak self] url, activate in
+            self?.openInNewTab(url, activate: activate)
+        }
+        tab.onThumbnailCapture = { [weak self, weak tab] image in
+            guard let self, let tab else { return }
+            previewOrder.removeAll { $0 == tab.id }
+            previewOrder.append(tab.id)
+            if previewOrder.count > 20 {
+                let oldest = previewOrder.removeFirst()
+                tabs.first { $0.id == oldest }?.discardThumbnail()
+            }
+            guard let homepage = library.homepage, tab.isShowingHomepage(homepage) else { return }
+            cachedHomepage = (homepage, image)
         }
     }
 
@@ -354,13 +433,17 @@ final class BrowserSession {
         let tab = makeTab()
         tabs.append(tab)
         active = tab
+        // On macOS a fresh page already displays StartPageView. Loading blank
+        // HTML here can race a URL opened in the same run loop.
+        #if !os(macOS)
         tab.showStartPage()
+        #endif
     }
 
-    func openInNewTab(_ url: URL) {
+    func openInNewTab(_ url: URL, activate: Bool = true) {
         let tab = makeTab()
         tabs.append(tab)
-        active = tab
+        if activate { select(tab) }
         tab.visit(url)
     }
 
@@ -384,8 +467,18 @@ final class BrowserSession {
         for tab in tabs { tab.setCrispType(library.crispType) }
     }
 
+    func updatePerformanceSettings() {
+        for tab in tabs {
+            tab.setPerformanceSettings(
+                scrollBoost: library.scrollBoostEnabled,
+                trackerBlocking: library.trackerBlockingEnabled
+            )
+        }
+    }
+
     func close(_ tab: BrowserTab) {
         guard let index = tabs.firstIndex(where: { $0 === tab }) else { return }
+        previewOrder.removeAll { $0 == tab.id }
         tab.close()
         if tabs.count == 1 {
             newTab()

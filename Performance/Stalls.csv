@@ -1,0 +1,94 @@
+Series,Workload,Run,Start ms,Duration ms,Phase at onset,Source
+Baseline,Wikipedia,1,56,62,Slow,Callback
+Baseline,Apple Newsroom,1,7535,49,Decay,Callback
+Baseline,Apple Newsroom,1,8312,36,Decay,Callback
+Baseline,GitHub WebKit,2,5066,66,Fast,Callback
+Baseline,GitHub WebKit,2,7616,301,Decay,Callback
+Baseline,GitHub WebKit,2,8582,4701,Decay,Callback
+Baseline,GitHub WebKit,5,1332,70,Slow,Callback
+Baseline,GitHub WebKit,5,1402,108,Slow,Callback
+Baseline,GitHub WebKit,5,3599,11401,Fast,Lower bound to cutoff
+Baseline,Unsplash,1,47,14953,Slow,Lower bound to cutoff
+Baseline,Unsplash,2,764,704,Slow,Callback
+Baseline,Unsplash,2,2481,12519,Slow,Lower bound to cutoff
+Baseline,Unsplash,3,683,6985,Slow,Callback
+Baseline,Unsplash,3,8949,6051,Decay,Lower bound to cutoff
+Baseline,Unsplash,4,2951,70,Slow,Callback
+Baseline,Unsplash,4,3036,97,Fast,Callback
+Baseline,Unsplash,4,4385,47,Fast,Callback
+Baseline,Unsplash,4,5268,68,Fast,Callback
+Baseline,Unsplash,4,6301,58,Decay,Callback
+Baseline,Unsplash,4,6868,8132,Decay,Lower bound to cutoff
+Baseline,Unsplash,5,8131,86,Decay,Callback
+Baseline,Unsplash,5,8238,34,Decay,Callback
+Baseline,Text,4,6614,6365,Decay,Callback
+Baseline,Text,5,665,14335,Slow,Lower bound to cutoff
+Baseline,Lazy SVG gallery,2,9678,4837,Reversals,Callback
+Baseline,Mixed,4,2598,12402,Slow,Lower bound to cutoff
+Candidate,Text,5,9873,36,Reversals,Callback
+Candidate,Lazy SVG gallery,2,1055,37,Slow,Callback
+Candidate,Lazy SVG gallery,2,1186,38,Slow,Callback
+Candidate,Lazy SVG gallery,2,1419,34,Slow,Callback
+Candidate,Lazy SVG gallery,2,1970,37,Slow,Callback
+Candidate,Lazy SVG gallery,2,2219,35,Slow,Callback
+Candidate,Lazy SVG gallery,2,6687,34,Decay,Callback
+Candidate,Lazy SVG gallery,2,7221,36,Decay,Callback
+Candidate,Lazy SVG gallery,2,9674,41,Reversals,Callback
+Candidate,Lazy SVG gallery,2,10654,34,Reversals,Callback
+Candidate,Lazy SVG gallery,2,11303,49,Reversals,Callback
+Candidate,Lazy SVG gallery,2,12355,34,Reversals,Callback
+Candidate,Lazy SVG gallery,2,12937,36,Reversals,Callback
+Candidate,Lazy SVG gallery,2,12989,35,Reversals,Callback
+Candidate,Lazy SVG gallery,2,13087,36,Reversals,Callback
+Candidate,Lazy SVG gallery,2,13188,38,Reversals,Callback
+Candidate,Lazy SVG gallery,2,13653,34,Reversals,Callback
+Candidate,Lazy SVG gallery,2,14053,34,Reversals,Callback
+Candidate,Lazy SVG gallery,3,114,36,Slow,Callback
+Candidate,Lazy SVG gallery,3,825,36,Slow,Callback
+Candidate,Lazy SVG gallery,3,1011,34,Slow,Callback
+Candidate,Lazy SVG gallery,3,1161,39,Slow,Callback
+Candidate,Lazy SVG gallery,3,1475,35,Slow,Callback
+Candidate,Lazy SVG gallery,3,1527,36,Slow,Callback
+Candidate,Lazy SVG gallery,3,1659,36,Slow,Callback
+Candidate,Lazy SVG gallery,3,1759,36,Slow,Callback
+Candidate,Lazy SVG gallery,3,2010,34,Slow,Callback
+Candidate,Lazy SVG gallery,3,2760,35,Slow,Callback
+Candidate,Lazy SVG gallery,3,2813,52,Slow,Callback
+Candidate,Lazy SVG gallery,3,5500,110,Fast,Callback
+Candidate,Apple Newsroom,1,2890,35,Slow,Callback
+Candidate,Apple Newsroom,1,3373,44,Fast,Callback
+Candidate,Apple Newsroom,1,9091,64,Reversals,Callback
+Candidate,Apple Newsroom,1,12307,50,Reversals,Callback
+Candidate,Unsplash,1,3036,54,Fast,Callback
+Candidate,Unsplash,1,3122,81,Fast,Callback
+Candidate,Unsplash,1,4302,59,Fast,Callback
+Candidate,Unsplash,1,5236,56,Fast,Callback
+Candidate,Unsplash,1,6302,72,Decay,Callback
+Candidate,Unsplash,1,8552,84,Decay,Callback
+Safari,Text,1,0,748,Slow,Callback
+Safari,Mixed,1,1652,37,Slow,Callback
+Safari,Mixed,1,4635,49,Fast,Callback
+Baseline,Lazy SVG gallery,1,5516.65,33.33,Native trace,Surface interval
+Baseline,Lazy SVG gallery,1,12199.97,33.33,Native trace,Surface interval
+Baseline,Lazy SVG gallery,1,12516.64,400.0,Native trace,Surface interval
+Baseline,Lazy SVG gallery,1,13633.3,33.33,Native trace,Surface interval
+Baseline,Lazy SVG gallery,1,13799.97,33.33,Native trace,Surface interval
+Baseline,Mixed,1,533.33,600.0,Native trace,Surface interval
+Baseline,Mixed,1,1616.66,33.33,Native trace,Surface interval
+Baseline,Mixed,1,5933.32,33.33,Native trace,Surface interval
+Baseline,Mixed,1,6049.99,33.33,Native trace,Surface interval
+Baseline,Mixed,1,9333.32,33.33,Native trace,Surface interval
+Baseline,Mixed,1,9433.32,33.33,Native trace,Surface interval
+Baseline,Mixed,1,9933.32,33.33,Native trace,Surface interval
+Baseline,Mixed,1,9966.65,33.33,Native trace,Surface interval
+Baseline,Mixed,1,10166.65,33.33,Native trace,Surface interval
+Baseline,Mixed,1,10199.98,33.33,Native trace,Surface interval
+Baseline,Mixed,1,10233.32,33.33,Native trace,Surface interval
+Baseline,Mixed,1,10266.65,33.33,Native trace,Surface interval
+Baseline,Mixed,1,10333.32,33.33,Native trace,Surface interval
+Baseline,Mixed,1,10366.65,33.33,Native trace,Surface interval
+Baseline,Mixed,1,10533.32,183.33,Native trace,Surface interval
+Candidate,Lazy SVG gallery,1,4783.33,33.33,Native trace,Surface interval
+Candidate,Lazy SVG gallery,1,12749.98,33.33,Native trace,Surface interval
+Candidate,Lazy SVG gallery,1,12949.98,33.33,Native trace,Surface interval
+Candidate,Lazy SVG gallery,1,13283.31,33.33,Native trace,Surface interval

@@ -65,6 +65,8 @@ struct IOSBrowserView: View {
             }
             .onAppear { session.openInitialPage() }
             .onChange(of: session.library.crispType) { session.updateCrispType() }
+            .onChange(of: session.library.scrollBoostEnabled) { session.updatePerformanceSettings() }
+            .onChange(of: session.library.trackerBlockingEnabled) { session.updatePerformanceSettings() }
             .onChange(of: tab.id) {
                 address = tab.address
                 editingAddress = false
@@ -144,11 +146,17 @@ struct IOSBrowserView: View {
                 .transition(.asymmetric(insertion: .identity, removal: .opacity))
             }
             WebView(tab.page)
+                .background {
+                    WebViewTuning(zoomPercent: tab.zoomPercent, isStartPage: tab.isOnStartPage)
+                        .allowsHitTesting(false)
+                        .accessibilityHidden(true)
+                }
                 .webViewElementFullscreenBehavior(.enabled)
                 .webViewOnScrollGeometryChange(for: Int.self, of: {
                     max(0, Int((($0.contentOffset.y + $0.contentInsets.top) / 12).rounded()))
                 }) { previous, current in
-                    guard !tab.page.isLoading, !editingAddress, !tabStripPinned else { return }
+                    // Cheap state first; tabStripPinned parses URLs.
+                    guard !editingAddress, !tab.page.isLoading, !tabStripPinned else { return }
                     if current > previous && current > 3 && toolbarExpanded {
                         animateControls { toolbarExpanded = false }
                     } else if (current + 1 < previous || current <= 1) && !toolbarExpanded {

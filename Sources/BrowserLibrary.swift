@@ -17,6 +17,12 @@ final class BrowserLibrary {
     var crispType: CrispType {
         didSet { defaults.set(try? JSONEncoder().encode(crispType), forKey: "crispType") }
     }
+    var scrollBoostEnabled: Bool {
+        didSet { defaults.set(scrollBoostEnabled, forKey: "scrollBoostEnabled") }
+    }
+    var trackerBlockingEnabled: Bool {
+        didSet { defaults.set(trackerBlockingEnabled, forKey: "trackerBlockingEnabled") }
+    }
     #if os(macOS)
     var tabSwipe: TabSwipeSettings {
         didSet { defaults.set(try? JSONEncoder().encode(tabSwipe), forKey: "tabSwipe") }
@@ -32,8 +38,22 @@ final class BrowserLibrary {
         storage: URL? = nil
     ) {
         self.defaults = defaults
-        crispType = defaults.data(forKey: "crispType").flatMap { try? JSONDecoder().decode(CrispType.self, from: $0) }
-            ?? CrispType()
+        var storedCrispType = defaults.data(forKey: "crispType")
+            .flatMap { try? JSONDecoder().decode(CrispType.self, from: $0) } ?? CrispType()
+        // Version 2 made Native the default. Move profiles still on the old default,
+        // or on the old Balanced preset, to Native; keep any customized settings.
+        if defaults.integer(forKey: "crispTypeDefaultsVersion") < 2 {
+            if storedCrispType.enabled, storedCrispType.strokeBoost == 0, storedCrispType.bodySize == 0,
+               storedCrispType.rendering == .optimizeLegibility,
+               storedCrispType.smoothing == .antialiased || storedCrispType.smoothing == .auto {
+                storedCrispType = CrispType()
+                defaults.set(try? JSONEncoder().encode(storedCrispType), forKey: "crispType")
+            }
+            defaults.set(2, forKey: "crispTypeDefaultsVersion")
+        }
+        crispType = storedCrispType
+        scrollBoostEnabled = defaults.object(forKey: "scrollBoostEnabled") as? Bool ?? true
+        trackerBlockingEnabled = defaults.object(forKey: "trackerBlockingEnabled") as? Bool ?? true
         #if os(macOS)
         tabSwipe = defaults.data(forKey: "tabSwipe").flatMap { try? JSONDecoder().decode(TabSwipeSettings.self, from: $0) }
             ?? TabSwipeSettings()

@@ -43,7 +43,7 @@ struct BrowserView: View {
     var body: some View {
         let tab = session.active
         let actions = commandActions(for: tab)
-        return pageContent(for: tab)
+        let content = pageContent(for: tab)
             .id(tab.id)
             .overlay(alignment: .top) {
                 if tab.page.fullscreenState == .notInFullscreen { windowDragArea }
@@ -56,21 +56,26 @@ struct BrowserView: View {
                 if showsControls && tab.page.fullscreenState == .notInFullscreen { floatingToolbar }
             }
             .overlay {
-                if let tabSwitcher, session.tabs.count > 1, tab.page.fullscreenState == .notInFullscreen {
+                if let tabSwitcher, tab.page.fullscreenState == .notInFullscreen {
                     TabSwitcherOverlay(
                         tabs: session.tabs,
-                        selectedIndex: tabSwitcher.anchorIndex + tabSwitcher.offset
+                        selectedIndex: tabSwitcher.anchorIndex + tabSwitcher.offset,
+                        homepageThumbnail: session.homepageThumbnail,
+                        bookmarks: session.library.bookmarks
                     )
                     .transition(.opacity.combined(with: .scale(scale: reduceMotion ? 1 : 0.96)))
                 }
             }
             .ignoresSafeArea(.container, edges: .top)
             .frame(minWidth: 660, minHeight: 420)
-            .containerBackground(.clear, for: .window)
             .navigationTitle(tab.displayTitle)
+        return content
             .onAppear { session.openInitialPage() }
             .onChange(of: session.library.crispType) { session.updateCrispType() }
-            .task(id: pointerOverToolbar) { await updateToolbarHover() }
+            .onChange(of: session.library.scrollBoostEnabled) { session.updatePerformanceSettings() }
+            .onChange(of: session.library.trackerBlockingEnabled) { session.updatePerformanceSettings() }
+            // Scroll start/stop is read inside this modifier so it never re-runs the whole window body.
+            .modifier(ToolbarHoverTask(session: session, pointer: pointerOverToolbar) { await updateToolbarHover() })
             .onChange(of: tab.page.fullscreenState) {
                 if tab.page.fullscreenState != .notInFullscreen {
                     resetToolbarHover()
@@ -82,7 +87,7 @@ struct BrowserView: View {
                 if editingTabID != tab.id { address = tab.address }
             }
             .onChange(of: tab.page.isLoading) { wasLoading, isLoading in
-                if wasLoading && !isLoading && tab.transition.cover != nil {
+                if wasLoading && !isLoading && tab.transition.awaitingPresentation {
                     tab.transition.clear()
                 }
             }
@@ -108,15 +113,15 @@ struct BrowserView: View {
             .background { BrowserShortcutMonitor(actions: actions).allowsHitTesting(false) }
             .background {
                 TabSwipeMonitor(settings: session.library.tabSwipe,
-                                available: session.tabs.count > 1 && tab.page.fullscreenState == .notInFullscreen) { event in
-                    handleTabSwipe(event)
-                }
-                .accessibilityHidden(true)
+                                available: tab.page.fullscreenState == .notInFullscreen,
+                                onScrolling: scrollingChanged, onEvent: handleTabSwipe)
+                    .accessibilityHidden(true)
             }
             .focusedSceneValue(\.browserActions, actions)
     }
 
     private func pageContent(for tab: BrowserTab) -> some View {
+        let collapsible = tabStripVisible && !tabStripPinned
         let cover = tab.transition.cover
         let holdingStartPage = if case .startPage = cover { true } else { false }
         let showsStartPage = tab.isOnStartPage || holdingStartPage
@@ -124,21 +129,12 @@ struct BrowserView: View {
 
         return ZStack {
             if showsStartPage {
-                StartPageView(library: session.library, openBookmark: tab.visit)
+                StartPageView(library: session.library, openBookmark: tab.visit) { url in
+                    session.openInNewTab(url, activate: false)
+                }
                     .transition(.asymmetric(insertion: .identity, removal: .opacity))
             }
-            WebView(tab.page)
-                .webViewElementFullscreenBehavior(.enabled)
-                .webViewOnScrollGeometryChange(for: Int.self, of: {
-                    max(0, Int((($0.contentOffset.y + $0.contentInsets.top) / 24).rounded()))
-                }) {
-                    _, _ in
-                    if !tab.page.isLoading { pageDidScroll() }
-                }
-                .onGeometryChange(for: CGSize.self, of: \.size) {
-                    tab.transition.viewport = CGRect(origin: .zero, size: $0)
-                }
-                .onDisappear { tab.transition.viewport = .zero }
+            PageWebView(tab: tab, session: session, collapsible: collapsible, onCollapse: collapseToolbar)
                 .opacity(showsStartPage ? 0 : 1)
                 .allowsHitTesting(!showsStartPage && cover == nil)
                 .accessibilityHidden(showsStartPage || cover != nil)
@@ -159,7 +155,13 @@ struct BrowserView: View {
     private func commandActions(for tab: BrowserTab) -> BrowserActions {
         let canBookmark = tab.page.url.flatMap { BrowserLibrary.webURL($0.absoluteString) } != nil
         let toggle: (() -> Void)? = tabStripPinned ? nil : { toggleToolbarExpansion() }
+        let canZoomIn = !tab.isOnStartPage && tab.zoomPercent < 200
+        let canZoomOut = !tab.isOnStartPage && tab.zoomPercent > 50
+        let canResetZoom = !tab.isOnStartPage && tab.zoomPercent != 100
         return BrowserActions(
+            state: .init(tabID: tab.id, canToggleToolbar: toggle != nil, canCycleTabs: session.tabs.count > 1,
+                         canZoomIn: canZoomIn, canZoomOut: canZoomOut, canResetZoom: canResetZoom,
+                         canBookmark: canBookmark),
             focusAddress: focusAddress,
             toggleControls: toggleControls,
             toggleToolbarExpansion: toggle,
@@ -169,12 +171,9 @@ struct BrowserView: View {
             nextTab: session.tabs.count > 1 ? { cycleTab(forward: true) } : nil,
             previousTab: session.tabs.count > 1 ? { cycleTab(forward: false) } : nil,
             reload: { tab.reloadOrStop() },
-            zoomIn: !tab.isOnStartPage && tab.zoomPercent < 200
-                ? { tab.setZoom(tab.zoomPercent + 10) } : nil,
-            zoomOut: !tab.isOnStartPage && tab.zoomPercent > 50
-                ? { tab.setZoom(tab.zoomPercent - 10) } : nil,
-            resetZoom: !tab.isOnStartPage && tab.zoomPercent != 100
-                ? { tab.setZoom(100) } : nil,
+            zoomIn: canZoomIn ? { tab.setZoom(tab.zoomPercent + 10) } : nil,
+            zoomOut: canZoomOut ? { tab.setZoom(tab.zoomPercent - 10) } : nil,
+            resetZoom: canResetZoom ? { tab.setZoom(100) } : nil,
             openStartPage: { showTabs { tab.showStartPage() } },
             bookmarkPage: canBookmark ? { bookmark(tab) } : nil
         )
@@ -224,6 +223,12 @@ struct BrowserView: View {
             .buttonStyle(.plain)
             .help("Expand toolbar")
             .accessibilityLabel("Expand toolbar, \(tab.displayTitle)")
+            .accessibilityValue(tab.transition.awaitingPresentation ? "Loading" : "")
+            .overlay(alignment: .bottom) {
+                AddressLoadingGlow(waiting: tab.transition.awaitingPresentation)
+                    .padding(.horizontal, 9)
+                    .padding(.bottom, 2)
+            }
 
             if session.tabs.count > 1 {
                 Button {
@@ -327,6 +332,7 @@ struct BrowserView: View {
                 .textFieldStyle(.plain)
                 .focused($editingTabID, equals: tab.id)
                 .accessibilityLabel("Address and search, \(tab.displayTitle)")
+                .accessibilityValue(tab.transition.awaitingPresentation ? "Loading" : address)
                 .task(id: requestedAddressFocus) {
                     guard let request = requestedAddressFocus, request.tabID == tab.id else { return }
                     // Let SwiftUI mount the selected tab's field before focusing it.
@@ -357,6 +363,11 @@ struct BrowserView: View {
             }
         }
         .padding(.leading, 11)
+        .overlay(alignment: .bottom) {
+            AddressLoadingGlow(waiting: tab.transition.awaitingPresentation)
+                .padding(.leading, 11)
+                .padding(.bottom, 1)
+        }
     }
 
     private var windowDragArea: some View {
@@ -438,7 +449,11 @@ struct BrowserView: View {
                 tabSwitcher = nil
             }
             guard !session.tabs.isEmpty else { return }
-            let targetIndex = min(max(anchor + offset, 0), session.tabs.count - 1)
+            let targetIndex = min(max(anchor + offset, 0), session.tabs.count)
+            if targetIndex == session.tabs.count {
+                openTab()
+                return
+            }
             let targetTab = session.tabs[targetIndex]
             if targetTab !== session.active {
                 showTabs { session.select(targetTab) }
@@ -490,12 +505,14 @@ struct BrowserView: View {
         setToolbarExpanded(false)
     }
 
-    private func pageDidScroll() {
+    private func scrollingChanged(_ moving: Bool) {
+        session.setScrolling(moving)
+        guard moving, !session.active.isOnStartPage else { return }
         if tabStripVisible && !tabStripPinned { collapseToolbar() }
     }
 
     private func updateToolbarHover() async {
-        guard let pointerOverToolbar else { return }
+        guard !session.isScrolling, let pointerOverToolbar else { return }
         if pointerOverToolbar {
             guard showsControls, session.active.page.fullscreenState == .notInFullscreen else { return }
             animateControls { toolbarExpanded = true }
@@ -624,7 +641,64 @@ private struct DraggableFloatingToolbar<Expanded: View, Compact: View>: View {
     }
 }
 
-struct BrowserActions {
+// Reads the scroll and loading state in its own invalidation scope, so a scroll
+// starting or stopping re-renders only the web view host, not the window.
+private struct PageWebView: View {
+    let tab: BrowserTab
+    let session: BrowserSession
+    let collapsible: Bool
+    let onCollapse: () -> Void
+
+    var body: some View {
+        // Keyboard, scrollbar and script-driven motion may have no wheel phase.
+        // Observe only until the first movement closes an expanded strip.
+        let watchOffset = collapsible && !session.isScrolling && !tab.page.isLoading
+        WebView(tab.page)
+            .background {
+                WebViewTuning(zoomPercent: tab.zoomPercent, isStartPage: tab.isOnStartPage)
+                    .allowsHitTesting(false)
+                    .accessibilityHidden(true)
+            }
+            .webViewElementFullscreenBehavior(.enabled)
+            .webViewOnScrollGeometryChange(for: CGFloat?.self, of: {
+                watchOffset ? $0.contentOffset.y : nil
+            }) { old, new in
+                if old != nil && new != nil && !session.isScrolling { onCollapse() }
+            }
+            .onGeometryChange(for: CGSize.self, of: \.size) {
+                tab.transition.viewport = CGRect(origin: .zero, size: $0)
+            }
+            .onDisappear {
+                tab.transition.viewport = .zero
+                tab.transition.clear()
+            }
+    }
+}
+
+private struct ToolbarHoverTask: ViewModifier {
+    let session: BrowserSession
+    let pointer: Bool?
+    let run: @MainActor () async -> Void
+
+    func body(content: Content) -> some View {
+        content.task(id: session.isScrolling ? nil : pointer) { await run() }
+    }
+}
+
+struct BrowserActions: Equatable {
+    /// What the menus can show. Two values with the same state call the same
+    /// actions, so SwiftUI can skip rebuilding the menu bar on unrelated updates.
+    struct State: Equatable {
+        let tabID: UUID
+        let canToggleToolbar: Bool
+        let canCycleTabs: Bool
+        let canZoomIn: Bool
+        let canZoomOut: Bool
+        let canResetZoom: Bool
+        let canBookmark: Bool
+    }
+
+    let state: State
     let focusAddress: () -> Void
     let toggleControls: () -> Void
     let toggleToolbarExpansion: (() -> Void)?
@@ -639,6 +713,8 @@ struct BrowserActions {
     let resetZoom: (() -> Void)?
     let openStartPage: () -> Void
     let bookmarkPage: (() -> Void)?
+
+    static func == (lhs: BrowserActions, rhs: BrowserActions) -> Bool { lhs.state == rhs.state }
 }
 
 extension FocusedValues {

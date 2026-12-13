@@ -34,8 +34,9 @@ struct CrispType: Codable, Equatable {
     static let bodySizes = [0, 13, 14, 15, 16]
 
     var enabled = true
-    var smoothing = Smoothing.antialiased
-    var rendering = Rendering.optimizeLegibility
+    // Native by default: no injected text CSS, so pages keep WebKit's fastest text path.
+    var smoothing = Smoothing.auto
+    var rendering = Rendering.auto
     var strokeBoost = 0.0
     var bodySize = 0
 
@@ -43,7 +44,7 @@ struct CrispType: Codable, Equatable {
         guard strokeBoost == 0 else { return nil }
         switch (smoothing, rendering) {
         case (.antialiased, .optimizeLegibility): return .macOSCrisp
-        case (.auto, .optimizeLegibility): return .balanced
+        case (.auto, .auto): return .balanced
         case (.antialiased, .geometricPrecision): return .ultraSharp
         default: return nil
         }
@@ -51,25 +52,37 @@ struct CrispType: Codable, Equatable {
 
     mutating func apply(_ preset: Preset) {
         smoothing = preset == .balanced ? .auto : .antialiased
-        rendering = preset == .ultraSharp ? .geometricPrecision : .optimizeLegibility
+        rendering = switch preset {
+        case .macOSCrisp: .optimizeLegibility
+        case .balanced: .auto
+        case .ultraSharp: .geometricPrecision
+        }
         strokeBoost = 0
     }
 
     var stylesheet: String {
         guard enabled else { return "" }
-        var rules = """
-            html, body {
-                -webkit-font-smoothing: \(smoothing.rawValue) !important;
-                text-rendering: \(rendering.rawValue) !important;
-                font-optical-sizing: auto !important;
-            }
-            """
+        // Emit only what differs from WebKit's own behavior. With Native settings
+        // the stylesheet is empty and nothing is injected into pages.
+        var rules = ""
+        if smoothing != .auto {
+            rules += "html, body { -webkit-font-smoothing: \(smoothing.rawValue) !important; }"
+        }
+        switch rendering {
+        case .optimizeLegibility:
+            // Keep body, code, and tables on WebKit's fast glyph-advance cache during scroll.
+            rules += "\nh1, h2, h3, h4, h5, h6 { text-rendering: optimizeLegibility !important; }"
+        case .geometricPrecision:
+            rules += "\nhtml, body { text-rendering: geometricPrecision !important; }"
+        case .auto:
+            break
+        }
         if strokeBoost.isFinite, strokeBoost > 0 {
             let stroke = String(format: "%.2f", locale: Locale(identifier: "en_US_POSIX"), min(0.3, strokeBoost))
             rules += """
 
                 html, body { -webkit-text-stroke: \(stroke)px currentColor !important; }
-                svg, svg *, [class*="icon"], [class*="fa-"], .fa, .fas, .far, .fab, .fal, .fad,
+                svg, [class*="icon"], [class*="fa-"], .fa, .fas, .far, .fab, .fal, .fad,
                 .material-symbols-outlined, .material-symbols-rounded, .material-symbols-sharp,
                 .octicon, .codicon, .bi, .ti, .ri, .lucide, [role="img"] {
                     -webkit-text-stroke: 0 !important;
@@ -88,10 +101,14 @@ struct CrispType: Codable, Equatable {
         if (!css) {
             if (previous) document.adoptedStyleSheets = document.adoptedStyleSheets.filter(sheet => sheet !== previous);
             delete globalThis.renCrispType;
+            delete globalThis.renCrispCSS;
             return;
         }
         const sheet = previous ?? new CSSStyleSheet();
-        sheet.replaceSync(css);
+        if (!previous || globalThis.renCrispCSS !== css) {
+            sheet.replaceSync(css);
+            globalThis.renCrispCSS = css;
+        }
         if (!document.adoptedStyleSheets.includes(sheet)) document.adoptedStyleSheets.push(sheet);
         globalThis.renCrispType = sheet;
         """
