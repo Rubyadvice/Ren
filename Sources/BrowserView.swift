@@ -20,7 +20,6 @@ struct BrowserView: View {
     @State private var toolbarExpanded = true
     @State private var pointerOverToolbar: Bool?
     @State private var toolbarAnchor = FloatingToolbarLayout.bottomCenter
-    @GestureState private var toolbarTranslation: CGSize = .zero
     @State private var requestedAddressFocus: AddressFocusRequest?
     @State private var tabSwitcher: TabSwitcherState?
     @FocusState private var editingTabID: UUID?
@@ -39,7 +38,6 @@ struct BrowserView: View {
 
     private var tabStripVisible: Bool {
         tabStripPinned || toolbarExpanded || editingTabID != nil
-            || toolbarTranslation != .zero
     }
 
     var body: some View {
@@ -122,7 +120,7 @@ struct BrowserView: View {
         let cover = tab.transition.cover
         let holdingStartPage = if case .startPage = cover { true } else { false }
         let showsStartPage = tab.isOnStartPage || holdingStartPage
-        let fade: Animation? = reduceMotion ? nil : .easeInOut(duration: 0.32)
+        let fade: Animation? = reduceMotion ? nil : .easeOut(duration: 0.24)
 
         return ZStack {
             if showsStartPage {
@@ -132,7 +130,7 @@ struct BrowserView: View {
             WebView(tab.page)
                 .webViewElementFullscreenBehavior(.enabled)
                 .webViewOnScrollGeometryChange(for: Int.self, of: {
-                    max(0, Int(($0.contentOffset.y + $0.contentInsets.top).rounded()))
+                    max(0, Int((($0.contentOffset.y + $0.contentInsets.top) / 24).rounded()))
                 }) {
                     _, _ in
                     if !tab.page.isLoading { pageDidScroll() }
@@ -183,32 +181,23 @@ struct BrowserView: View {
     }
 
     private var floatingToolbar: some View {
-        GeometryReader { viewport in
-            let layout = FloatingToolbarLayout(viewport: viewport.size, expanded: tabStripVisible)
-            let center = layout.center(for: toolbarAnchor, translation: toolbarTranslation)
-            surface {
-                HStack(spacing: 4) {
-                    if tabStripVisible {
-                        navigationControls
-                        Divider().frame(height: 16)
-                        tabStrip
-                    } else {
-                        compactControls
-                    }
-                    toolbarGrip(layout)
-                }
-                .padding(.horizontal, 7)
-                .frame(width: layout.width)
-            }
-            .onExitCommand(perform: collapseToolbar)
-            .contentShape(Capsule())
-            .background {
-                ToolbarPointerTracker { pointerOverToolbar = $0 }
-                    .accessibilityHidden(true)
-            }
-            .position(center)
+        DraggableFloatingToolbar(
+            anchor: $toolbarAnchor,
+            isExpanded: tabStripVisible,
+            isPinned: tabStripPinned,
+            reduceMotion: reduceMotion,
+            reduceTransparency: reduceTransparency,
+            contrast: contrast,
+            onPointerChange: { pointerOverToolbar = $0 },
+            onExitCommand: collapseToolbar,
+            onGripTap: tabStripPinned ? recenterToolbar : toggleToolbarExpansion
+        ) {
+            navigationControls
+            Divider().frame(height: 16)
+            tabStrip
+        } compactContent: {
+            compactControls
         }
-        .coordinateSpace(name: "floatingToolbar")
     }
 
     private var compactControls: some View {
@@ -260,33 +249,6 @@ struct BrowserView: View {
                 .accessibilityLabel("\(session.tabs.count) open tabs, expand toolbar")
             }
         }
-    }
-
-    private func toolbarGrip(_ layout: FloatingToolbarLayout) -> some View {
-        let label = tabStripPinned ? "Center toolbar" : (tabStripVisible ? "Collapse toolbar" : "Expand toolbar")
-        let onClick = tabStripPinned ? recenterToolbar : toggleToolbarExpansion
-        let drag = DragGesture(minimumDistance: 5, coordinateSpace: .named("floatingToolbar"))
-            .updating($toolbarTranslation) { value, translation, _ in
-                translation = value.translation
-            }
-            .onEnded { value in
-                animateControls {
-                    toolbarAnchor = layout.destination(from: toolbarAnchor,
-                                                       translation: value.translation,
-                                                       predicted: value.predictedEndTranslation,
-                                                       usesMomentum: !reduceMotion)
-                }
-            }
-        return Image(systemName: "ellipsis")
-            .font(.system(size: 15, weight: .semibold))
-            .foregroundStyle(.secondary)
-            .frame(width: 34, height: 32)
-            .contentShape(.rect)
-            .gesture(drag.exclusively(before: TapGesture().onEnded { onClick() }))
-            .help("Drag or fling to move. Click to \(label.lowercased()).")
-            .accessibilityLabel(label)
-            .accessibilityAddTraits(.isButton)
-            .accessibilityAction { onClick() }
     }
 
     private var navigationControls: some View {
@@ -406,20 +368,6 @@ struct BrowserView: View {
             .accessibilityHidden(true)
     }
 
-    @ViewBuilder
-    private func surface<Content: View>(@ViewBuilder _ content: () -> Content) -> some View {
-        if reduceTransparency || contrast == .increased {
-            content()
-                .frame(height: FloatingToolbarLayout.height)
-                .background(Color(nsColor: .controlBackgroundColor), in: Capsule())
-                .overlay { Capsule().strokeBorder(.primary.opacity(contrast == .increased ? 0.78 : 0.24)) }
-        } else {
-            content()
-                .frame(height: FloatingToolbarLayout.height)
-                .glassEffect(.regular.interactive(), in: .capsule)
-        }
-    }
-
     private func tabItem(_ tab: BrowserTab, isActive: Bool) -> some View {
         HStack(spacing: 1) {
             if isActive {
@@ -476,9 +424,9 @@ struct BrowserView: View {
         switch event {
         case .changed(let offset):
             if tabSwitcher == nil {
-                session.active.captureThumbnail()
+                if session.active.thumbnail == nil { session.active.captureThumbnail() }
                 let anchor = session.tabs.firstIndex(where: { $0 === session.active }) ?? 0
-                withAnimation(reduceMotion ? nil : .easeOut(duration: 0.16)) {
+                withAnimation(reduceMotion ? nil : .spring(duration: 0.22, bounce: 0.0)) {
                     tabSwitcher = TabSwitcherState(anchorIndex: anchor, offset: offset)
                 }
             } else {
@@ -583,7 +531,96 @@ struct BrowserView: View {
     }
 
     private func animateControls(_ action: () -> Void) {
-        withAnimation(reduceMotion ? nil : .spring(response: 0.34, dampingFraction: 0.85), action)
+        withAnimation(reduceMotion ? nil : .spring(duration: 0.28, bounce: 0.08), action)
+    }
+}
+
+private struct DraggableFloatingToolbar<Expanded: View, Compact: View>: View {
+    @Binding var anchor: CGPoint
+    let isExpanded: Bool
+    let isPinned: Bool
+    let reduceMotion: Bool
+    let reduceTransparency: Bool
+    let contrast: ColorSchemeContrast
+    let onPointerChange: (Bool) -> Void
+    let onExitCommand: () -> Void
+    let onGripTap: () -> Void
+    @ViewBuilder let expandedContent: () -> Expanded
+    @ViewBuilder let compactContent: () -> Compact
+
+    @GestureState private var translation: CGSize = .zero
+
+    private var showsExpanded: Bool {
+        isExpanded || translation != .zero
+    }
+
+    var body: some View {
+        GeometryReader { viewport in
+            let layout = FloatingToolbarLayout(viewport: viewport.size, expanded: showsExpanded)
+            let center = layout.center(for: anchor, translation: translation)
+            surface {
+                HStack(spacing: 4) {
+                    if showsExpanded {
+                        expandedContent()
+                    } else {
+                        compactContent()
+                    }
+                    grip(layout)
+                }
+                .padding(.horizontal, 7)
+                .frame(width: layout.width)
+            }
+            .onExitCommand(perform: onExitCommand)
+            .contentShape(Capsule())
+            .background {
+                ToolbarPointerTracker(onChange: onPointerChange)
+                    .accessibilityHidden(true)
+            }
+            .position(center)
+        }
+        .coordinateSpace(name: "floatingToolbar")
+    }
+
+    private func grip(_ layout: FloatingToolbarLayout) -> some View {
+        let label = isPinned ? "Center toolbar" : (showsExpanded ? "Collapse toolbar" : "Expand toolbar")
+        let drag = DragGesture(minimumDistance: 5, coordinateSpace: .named("floatingToolbar"))
+            .updating($translation) { value, state, _ in
+                state = value.translation
+            }
+            .onEnded { value in
+                withAnimation(reduceMotion ? nil : .spring(duration: 0.34, bounce: 0.12)) {
+                    anchor = layout.destination(
+                        from: anchor,
+                        translation: value.translation,
+                        predicted: value.predictedEndTranslation,
+                        usesMomentum: !reduceMotion
+                    )
+                }
+            }
+        return Image(systemName: "ellipsis")
+            .font(.system(size: 15, weight: .semibold))
+            .foregroundStyle(.secondary)
+            .frame(width: 34, height: 32)
+            .contentShape(.rect)
+            .gesture(drag.exclusively(before: TapGesture().onEnded { onGripTap() }))
+            .help("Drag or fling to move. Click to \(label.lowercased()).")
+            .accessibilityLabel(label)
+            .accessibilityAddTraits(.isButton)
+            .accessibilityAction { onGripTap() }
+    }
+
+    @ViewBuilder
+    private func surface<Content: View>(@ViewBuilder _ content: () -> Content) -> some View {
+        if reduceTransparency || contrast == .increased {
+            content()
+                .frame(height: FloatingToolbarLayout.height)
+                .background(Color(nsColor: .controlBackgroundColor), in: Capsule())
+                .overlay { Capsule().strokeBorder(.primary.opacity(contrast == .increased ? 0.78 : 0.24)) }
+        } else {
+            content()
+                .frame(height: FloatingToolbarLayout.height)
+                .glassEffect(.regular.interactive(), in: .capsule)
+        }
     }
 }
 

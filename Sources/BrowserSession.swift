@@ -52,7 +52,7 @@ final class BrowserTab: Identifiable {
                             transition.clear()
                             applyCrispType()
                             if zoomPercent != 100 { applyZoom() }
-                            captureThumbnail()
+                            captureThumbnail(delayMilliseconds: 250)
                         default: break
                         }
                     }
@@ -187,7 +187,7 @@ final class BrowserTab: Identifiable {
         root.style.setProperty("zoom", String(saved.get(root).base * percent / 100), "important");
         """
 
-    func captureThumbnail() {
+    func captureThumbnail(delayMilliseconds: Int = 0) {
         thumbnailUpdate?.cancel()
         guard !isOnStartPage else {
             thumbnail = nil
@@ -199,7 +199,10 @@ final class BrowserTab: Identifiable {
             region: .rect(viewport), afterScreenUpdates: false
         )
         thumbnailUpdate = Task { [weak self] in
-            guard let self, !Task.isCancelled else { return }
+            if delayMilliseconds > 0 {
+                try? await Task.sleep(for: .milliseconds(delayMilliseconds))
+            }
+            guard let self, !Task.isCancelled, !isOnStartPage else { return }
             guard let data = try? await page.exported(as: representation), !Task.isCancelled else { return }
             let cgImage = await Task.detached(priority: .utility) {
                 Self.downscaledThumbnail(from: data, maxPixelSize: 360)
@@ -362,7 +365,7 @@ final class BrowserSession {
     }
 
     func select(_ tab: BrowserTab) {
-        if active !== tab { active.captureThumbnail() }
+        if active !== tab, active.thumbnail == nil { active.captureThumbnail() }
         active = tab
     }
 

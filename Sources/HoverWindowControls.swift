@@ -22,6 +22,7 @@ struct HoverWindowControls: NSViewRepresentable {
         private var trackingArea: NSTrackingArea?
         private var previouslyAcceptedMouseMoves = false
         private var revealed = false
+        private var cachedButtonBounds: NSRect = .null
 
         private var nativeFullscreen: Bool { window?.styleMask.contains(.fullScreen) == true }
 
@@ -35,6 +36,7 @@ struct HoverWindowControls: NSViewRepresentable {
                 window.acceptsMouseMovedEvents = previouslyAcceptedMouseMoves
                 if !nativeFullscreen { setButtonsHidden(false) }
                 revealed = false
+                cachedButtonBounds = .null
             }
             super.viewWillMove(toWindow: newWindow)
         }
@@ -61,6 +63,7 @@ struct HoverWindowControls: NSViewRepresentable {
 
         override func layout() {
             super.layout()
+            cachedButtonBounds = .null
             if !nativeFullscreen { setButtonsHidden(!revealed || videoFullscreen) }
         }
 
@@ -78,15 +81,28 @@ struct HoverWindowControls: NSViewRepresentable {
 
         private func track(_ event: NSEvent) {
             guard let window, event.window === window, window.isKeyWindow, !nativeFullscreen, !videoFullscreen else { return }
-            let buttons = Self.buttonTypes.compactMap(window.standardWindowButton)
-            let buttonBounds = buttons.reduce(NSRect.null) { $0.union($1.convert($1.bounds, to: nil)) }
-            guard !buttonBounds.isNull else { return }
+            let location = event.locationInWindow
+            let top = window.frame.height
+            // Fast path: skip button geometry work when cursor is below the reveal strip and controls are hidden.
+            if !revealed && location.y < top - Self.revealDepth { return }
+
+            if cachedButtonBounds.isNull {
+                var union = NSRect.null
+                for type in Self.buttonTypes {
+                    if let button = window.standardWindowButton(type) {
+                        union = union.union(button.convert(button.bounds, to: nil))
+                    }
+                }
+                cachedButtonBounds = union
+            }
+            guard !cachedButtonBounds.isNull else { return }
 
             // Enter at the top edge so reaching a page control from below leaves that control clickable.
-            let top = window.frame.height
-            let bottom = revealed ? min(buttonBounds.minY - 2, top - Self.revealDepth) : top - Self.revealDepth
-            let hoverBounds = NSRect(x: 0, y: bottom, width: buttonBounds.maxX + 8, height: top - bottom)
-            revealed = hoverBounds.contains(event.locationInWindow)
+            let bottom = revealed ? min(cachedButtonBounds.minY - 2, top - Self.revealDepth) : top - Self.revealDepth
+            let hoverBounds = NSRect(x: 0, y: bottom, width: cachedButtonBounds.maxX + 8, height: top - bottom)
+            let nextRevealed = hoverBounds.contains(location)
+            guard nextRevealed != revealed else { return }
+            revealed = nextRevealed
             setButtonsHidden(!revealed)
         }
 

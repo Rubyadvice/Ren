@@ -1,5 +1,4 @@
 import SwiftUI
-import UIKit
 import WebKit
 
 private struct IOSTabSwitcherState: Equatable {
@@ -18,8 +17,6 @@ struct IOSBrowserView: View {
     @State private var address = ""
     @State private var toolbarExpanded = true
     @State private var toolbarAtTop = false
-    @State private var verticalDragOffset: CGFloat = 0
-    @State private var gestureMode: ToolbarGestureMode = .undecided
     @State private var tabSwitcher: IOSTabSwitcherState?
     @State private var showingTabGrid = false
     @State private var showingSettings = false
@@ -28,10 +25,13 @@ struct IOSBrowserView: View {
     @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
     @Environment(\.colorSchemeContrast) private var contrast
 
-    private let haptics = UISelectionFeedbackGenerator()
-
     init(library: BrowserLibrary) {
         _session = State(initialValue: BrowserSession(library: library))
+    }
+
+    private var clampedSwitcherIndex: Int? {
+        guard let tabSwitcher, !session.tabs.isEmpty else { return nil }
+        return min(max(tabSwitcher.anchorIndex + tabSwitcher.offset, 0), session.tabs.count - 1)
     }
 
     private var tabStripPinned: Bool {
@@ -59,6 +59,9 @@ struct IOSBrowserView: View {
                     )
                     .transition(.opacity.combined(with: .scale(scale: reduceMotion ? 1 : 0.96)))
                 }
+            }
+            .sensoryFeedback(.selection, trigger: clampedSwitcherIndex) { previous, current in
+                previous != nil && current != nil && previous != current
             }
             .onAppear { session.openInitialPage() }
             .onChange(of: session.library.crispType) { session.updateCrispType() }
@@ -129,7 +132,7 @@ struct IOSBrowserView: View {
         let cover = tab.transition.cover
         let holdingStartPage = if case .startPage = cover { true } else { false }
         let showsStartPage = tab.isOnStartPage || holdingStartPage
-        let fade: Animation? = reduceMotion ? nil : .easeInOut(duration: 0.32)
+        let fade: Animation? = reduceMotion ? nil : .easeOut(duration: 0.24)
 
         return ZStack {
             if showsStartPage {
@@ -143,12 +146,12 @@ struct IOSBrowserView: View {
             WebView(tab.page)
                 .webViewElementFullscreenBehavior(.enabled)
                 .webViewOnScrollGeometryChange(for: Int.self, of: {
-                    max(0, Int(($0.contentOffset.y + $0.contentInsets.top).rounded()))
+                    max(0, Int((($0.contentOffset.y + $0.contentInsets.top) / 12).rounded()))
                 }) { previous, current in
                     guard !tab.page.isLoading, !editingAddress, !tabStripPinned else { return }
-                    if current > previous + 8 && current > 40 && toolbarExpanded {
+                    if current > previous && current > 3 && toolbarExpanded {
                         animateControls { toolbarExpanded = false }
-                    } else if (current + 14 < previous || current <= 10) && !toolbarExpanded {
+                    } else if (current + 1 < previous || current <= 1) && !toolbarExpanded {
                         animateControls { toolbarExpanded = true }
                     }
                 }
@@ -174,38 +177,52 @@ struct IOSBrowserView: View {
     }
 
     private func floatingToolbarOverlay(for tab: BrowserTab) -> some View {
-        let dockAtTop = toolbarAtTop && !editingAddress
-        return VStack {
-            if !dockAtTop { Spacer(minLength: 0) }
-            floatingToolbar(for: tab)
-                .padding(.horizontal, 14)
-                .padding(.top, dockAtTop ? 8 : 0)
-                .padding(.bottom, dockAtTop ? 0 : 10)
-                .offset(y: verticalDragOffset)
-            if dockAtTop { Spacer(minLength: 0) }
-        }
-        .animation(reduceMotion ? nil : .spring(response: 0.34, dampingFraction: 0.85), value: dockAtTop)
-    }
-
-    private func floatingToolbar(for tab: BrowserTab) -> some View {
-        let drag = DragGesture(minimumDistance: 10)
-            .onChanged { value in
-                handleToolbarDragChanged(value)
+        IOSDraggableToolbar(
+            dockAtTop: toolbarAtTop && !editingAddress,
+            isExpanded: toolbarVisibleExpanded,
+            canSwipeTabs: !editingAddress && session.tabs.count > 1,
+            canDragVertically: !editingAddress,
+            reduceMotion: reduceMotion,
+            reduceTransparency: reduceTransparency,
+            contrast: contrast,
+            onTabSwipeStart: {
+                if session.active.thumbnail == nil { session.active.captureThumbnail() }
+                let anchor = session.tabs.firstIndex(where: { $0 === session.active }) ?? 0
+                withAnimation(reduceMotion ? nil : .spring(duration: 0.22, bounce: 0.0)) {
+                    tabSwitcher = IOSTabSwitcherState(anchorIndex: anchor, offset: 0)
+                }
+            },
+            onTabSwipeStep: { step in
+                if tabSwitcher?.offset != step {
+                    tabSwitcher?.offset = step
+                }
+            },
+            onTabSwipeEnd: {
+                let anchor = tabSwitcher?.anchorIndex ?? (session.tabs.firstIndex(where: { $0 === session.active }) ?? 0)
+                let offset = tabSwitcher?.offset ?? 0
+                withAnimation(reduceMotion ? nil : .easeOut(duration: 0.14)) {
+                    tabSwitcher = nil
+                }
+                guard !session.tabs.isEmpty else { return }
+                let targetIndex = min(max(anchor + offset, 0), session.tabs.count - 1)
+                let targetTab = session.tabs[targetIndex]
+                if targetTab !== session.active {
+                    animateControls {
+                        session.select(targetTab)
+                        toolbarExpanded = true
+                    }
+                }
+            },
+            onVerticalSnap: { snapToTop in
+                animateControls { toolbarAtTop = snapToTop }
             }
-            .onEnded { value in
-                handleToolbarDragEnded(value)
-            }
-
-        return surface {
+        ) {
             if toolbarVisibleExpanded {
                 expandedControls(for: tab)
             } else {
                 compactControls(for: tab)
             }
         }
-        .frame(maxWidth: toolbarVisibleExpanded ? 540 : 250)
-        .contentShape(Capsule())
-        .simultaneousGesture(drag)
     }
 
     private func expandedControls(for tab: BrowserTab) -> some View {
@@ -410,23 +427,6 @@ struct IOSBrowserView: View {
         .accessibilityLabel("Browser menu")
     }
 
-    @ViewBuilder
-    private func surface<Content: View>(@ViewBuilder _ content: () -> Content) -> some View {
-        if reduceTransparency || contrast == .increased {
-            content()
-                .frame(height: 50)
-                .background(Color(uiColor: .secondarySystemBackground), in: Capsule())
-                .overlay {
-                    Capsule().strokeBorder(.primary.opacity(contrast == .increased ? 0.78 : 0.24))
-                }
-                .shadow(color: .black.opacity(0.18), radius: 14, y: 6)
-        } else {
-            content()
-                .frame(height: 50)
-                .glassEffect(.regular.interactive(), in: .capsule)
-        }
-    }
-
     private func iconButton(_ symbol: String, _ label: String, disabled: Bool = false,
                             width: CGFloat = 34, action: @escaping () -> Void) -> some View {
         Button(action: action) {
@@ -441,79 +441,6 @@ struct IOSBrowserView: View {
         .accessibilityLabel(label)
     }
 
-    private func handleToolbarDragChanged(_ value: DragGesture.Value) {
-        guard !editingAddress else { return }
-        let dx = value.translation.width
-        let dy = value.translation.height
-
-        if gestureMode == .undecided {
-            if session.tabs.count > 1 && abs(dx) >= 14 && abs(dx) > abs(dy) * 1.4 {
-                gestureMode = .tabSwipe
-                haptics.prepare()
-                session.active.captureThumbnail()
-                let anchor = session.tabs.firstIndex(where: { $0 === session.active }) ?? 0
-                withAnimation(reduceMotion ? nil : .easeOut(duration: 0.16)) {
-                    tabSwitcher = IOSTabSwitcherState(anchorIndex: anchor, offset: 0)
-                }
-            } else if abs(dy) >= 16 && abs(dy) > abs(dx) * 1.4 {
-                gestureMode = .verticalDrag
-            }
-        }
-
-        switch gestureMode {
-        case .tabSwipe:
-            let step = Int((dx / 64).rounded())
-            if let current = tabSwitcher, current.offset != step {
-                let anchor = current.anchorIndex
-                let clampedPrevious = min(max(anchor + current.offset, 0), session.tabs.count - 1)
-                let clampedNext = min(max(anchor + step, 0), session.tabs.count - 1)
-                tabSwitcher?.offset = step
-                if clampedPrevious != clampedNext {
-                    haptics.selectionChanged()
-                }
-            }
-        case .verticalDrag:
-            verticalDragOffset = dy * 0.65
-        case .undecided:
-            break
-        }
-    }
-
-    private func handleToolbarDragEnded(_ value: DragGesture.Value) {
-        let mode = gestureMode
-        gestureMode = .undecided
-
-        switch mode {
-        case .tabSwipe:
-            let anchor = tabSwitcher?.anchorIndex ?? (session.tabs.firstIndex(where: { $0 === session.active }) ?? 0)
-            let offset = tabSwitcher?.offset ?? 0
-            withAnimation(reduceMotion ? nil : .easeOut(duration: 0.14)) {
-                tabSwitcher = nil
-            }
-            guard !session.tabs.isEmpty else { return }
-            let targetIndex = min(max(anchor + offset, 0), session.tabs.count - 1)
-            let targetTab = session.tabs[targetIndex]
-            if targetTab !== session.active {
-                animateControls {
-                    session.select(targetTab)
-                    toolbarExpanded = true
-                }
-            }
-        case .verticalDrag:
-            let predictedY = value.predictedEndTranslation.height
-            animateControls {
-                if !toolbarAtTop && predictedY < -90 {
-                    toolbarAtTop = true
-                } else if toolbarAtTop && predictedY > 90 {
-                    toolbarAtTop = false
-                }
-                verticalDragOffset = 0
-            }
-        case .undecided:
-            verticalDragOffset = 0
-        }
-    }
-
     private func openNewTab() {
         animateControls {
             session.newTab()
@@ -522,6 +449,111 @@ struct IOSBrowserView: View {
     }
 
     private func animateControls(_ action: () -> Void) {
-        withAnimation(reduceMotion ? nil : .spring(response: 0.34, dampingFraction: 0.85), action)
+        withAnimation(reduceMotion ? nil : .spring(duration: 0.28, bounce: 0.08), action)
+    }
+}
+
+private struct IOSDraggableToolbar<Content: View>: View {
+    let dockAtTop: Bool
+    let isExpanded: Bool
+    let canSwipeTabs: Bool
+    let canDragVertically: Bool
+    let reduceMotion: Bool
+    let reduceTransparency: Bool
+    let contrast: ColorSchemeContrast
+    let onTabSwipeStart: () -> Void
+    let onTabSwipeStep: (Int) -> Void
+    let onTabSwipeEnd: () -> Void
+    let onVerticalSnap: (Bool) -> Void
+    @ViewBuilder let content: () -> Content
+
+    @State private var verticalDragOffset: CGFloat = 0
+    @State private var gestureMode: ToolbarGestureMode = .undecided
+
+    var body: some View {
+        let drag = DragGesture(minimumDistance: 10)
+            .onChanged { value in
+                handleDragChanged(value)
+            }
+            .onEnded { value in
+                handleDragEnded(value)
+            }
+
+        VStack {
+            if !dockAtTop { Spacer(minLength: 0) }
+            surface {
+                content()
+            }
+            .frame(maxWidth: isExpanded ? 540 : 250)
+            .contentShape(Capsule())
+            .simultaneousGesture(drag)
+            .padding(.horizontal, 14)
+            .padding(.top, dockAtTop ? 8 : 0)
+            .padding(.bottom, dockAtTop ? 0 : 10)
+            .offset(y: verticalDragOffset)
+            if dockAtTop { Spacer(minLength: 0) }
+        }
+        .animation(reduceMotion ? nil : .spring(duration: 0.34, bounce: 0.12), value: dockAtTop)
+    }
+
+    @ViewBuilder
+    private func surface<Inner: View>(@ViewBuilder _ inner: () -> Inner) -> some View {
+        if reduceTransparency || contrast == .increased {
+            inner()
+                .frame(height: 50)
+                .background(Color(uiColor: .secondarySystemBackground), in: Capsule())
+                .overlay {
+                    Capsule().strokeBorder(.primary.opacity(contrast == .increased ? 0.78 : 0.24))
+                }
+                .shadow(color: .black.opacity(0.18), radius: 14, y: 6)
+        } else {
+            inner()
+                .frame(height: 50)
+                .glassEffect(.regular.interactive(), in: .capsule)
+        }
+    }
+
+    private func handleDragChanged(_ value: DragGesture.Value) {
+        let dx = value.translation.width
+        let dy = value.translation.height
+
+        if gestureMode == .undecided {
+            if canSwipeTabs && abs(dx) >= 14 && abs(dx) > abs(dy) * 1.4 {
+                gestureMode = .tabSwipe
+                onTabSwipeStart()
+            } else if canDragVertically && abs(dy) >= 16 && abs(dy) > abs(dx) * 1.4 {
+                gestureMode = .verticalDrag
+            }
+        }
+
+        switch gestureMode {
+        case .tabSwipe:
+            onTabSwipeStep(Int((dx / 64).rounded()))
+        case .verticalDrag:
+            verticalDragOffset = dy * 0.65
+        case .undecided:
+            break
+        }
+    }
+
+    private func handleDragEnded(_ value: DragGesture.Value) {
+        let mode = gestureMode
+        gestureMode = .undecided
+
+        switch mode {
+        case .tabSwipe:
+            onTabSwipeEnd()
+        case .verticalDrag:
+            let predictedY = value.predictedEndTranslation.height
+            let targetTop = (!dockAtTop && predictedY < -90) ? true : ((dockAtTop && predictedY > 90) ? false : dockAtTop)
+            withAnimation(reduceMotion ? nil : .spring(duration: 0.34, bounce: 0.12)) {
+                verticalDragOffset = 0
+            }
+            if targetTop != dockAtTop {
+                onVerticalSnap(targetTop)
+            }
+        case .undecided:
+            verticalDragOffset = 0
+        }
     }
 }

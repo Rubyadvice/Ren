@@ -150,7 +150,6 @@ struct TabSwitcherOverlay: View {
         } else {
             content()
                 .glassEffect(.regular, in: .rect(cornerRadius: 24))
-                .shadow(color: .black.opacity(0.24), radius: 24, y: 10)
         }
     }
 }
