@@ -90,6 +90,7 @@ struct IOSTabGridSheet: View {
     let onNewTab: () -> Void
     @Environment(\.dismiss) private var dismiss
     @State private var gridHeight: CGFloat = 0
+    @State private var closeHapticTick = 0
 
     private let columns = [GridItem(.adaptive(minimum: 152), spacing: 14)]
 
@@ -108,28 +109,18 @@ struct IOSTabGridSheet: View {
             ScrollView {
                 LazyVGrid(columns: columns, spacing: 14) {
                     ForEach(session.tabs) { tab in
-                        let isActive = tab === session.active
-                        ZStack(alignment: .topTrailing) {
-                            Button {
+                        SwipableTabGridCard(
+                            tab: tab,
+                            isActive: tab === session.active,
+                            onSelect: {
                                 onSelect(tab)
                                 dismiss()
-                            } label: {
-                                IOSTabPreviewCard(tab: tab, isSelected: isActive, compact: false)
-                            }
-                            .buttonStyle(.plain)
-
-                            Button {
+                            },
+                            onClose: {
+                                closeHapticTick += 1
                                 onClose(tab)
-                            } label: {
-                                Image(systemName: "xmark")
-                                    .font(.system(size: 11, weight: .bold))
-                                    .foregroundStyle(.primary)
-                                    .frame(width: 26, height: 26)
-                                    .background(.ultraThinMaterial, in: Circle())
                             }
-                            .padding(10)
-                            .accessibilityLabel("Close \(tab.displayTitle)")
-                        }
+                        )
                     }
                 }
                 .padding(16)
@@ -138,6 +129,7 @@ struct IOSTabGridSheet: View {
                 }
             }
             .scrollBounceBehavior(.basedOnSize)
+            .sensoryFeedback(.impact(weight: .light), trigger: closeHapticTick)
             .navigationTitle("\(session.tabs.count) \(session.tabs.count == 1 ? "Tab" : "Tabs")")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
@@ -155,6 +147,65 @@ struct IOSTabGridSheet: View {
         .presentationDetents([sheetDetent])
         .presentationDragIndicator(.visible)
         .presentationCornerRadius(28)
+    }
+}
+
+private struct SwipableTabGridCard: View {
+    let tab: BrowserTab
+    let isActive: Bool
+    let onSelect: () -> Void
+    let onClose: () -> Void
+
+    @State private var dragOffsetY: CGFloat = 0
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    private var dismissProgress: CGFloat {
+        min(1, max(0, -dragOffsetY / 80))
+    }
+
+    var body: some View {
+        ZStack(alignment: .topTrailing) {
+            Button(action: onSelect) {
+                IOSTabPreviewCard(tab: tab, isSelected: isActive, compact: false)
+            }
+            .buttonStyle(.plain)
+
+            Button(action: onClose) {
+                Image(systemName: "xmark")
+                    .font(.system(size: 11, weight: .bold))
+                    .foregroundStyle(.primary)
+                    .frame(width: 26, height: 26)
+                    .background(.ultraThinMaterial, in: Circle())
+            }
+            .padding(10)
+            .accessibilityLabel("Close \(tab.displayTitle)")
+        }
+        .offset(y: dragOffsetY)
+        .scaleEffect(1 - dismissProgress * 0.06)
+        .opacity(1 - dismissProgress * 0.45)
+        .simultaneousGesture(
+            DragGesture(minimumDistance: 14)
+                .onChanged { value in
+                    let dy = value.translation.height
+                    let dx = value.translation.width
+                    guard dy < -10 && abs(dy) > abs(dx) * 1.35 else { return }
+                    dragOffsetY = max(-140, dy)
+                }
+                .onEnded { value in
+                    let dy = value.translation.height
+                    let predicted = value.predictedEndTranslation.height
+                    if dragOffsetY < -10 && (dy < -52 || predicted < -110) {
+                        withAnimation(reduceMotion ? nil : .easeOut(duration: 0.16)) {
+                            dragOffsetY = -160
+                        }
+                        onClose()
+                    } else if dragOffsetY != 0 {
+                        withAnimation(reduceMotion ? nil : .spring(duration: 0.28, bounce: 0.14)) {
+                            dragOffsetY = 0
+                        }
+                    }
+                }
+        )
     }
 }
 

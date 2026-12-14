@@ -42,12 +42,15 @@ struct BrowserShortcutMonitor: NSViewRepresentable {
                 switch key {
                 case "+": action = actions.zoomIn
                 case "e": action = actions.previousTab
+                case "g": action = actions.findPrevious
                 default: action = nil
                 }
             } else if modifiers == .command {
                 switch key {
                 case "w": action = actions.closeTab
                 case "e": action = actions.nextTab
+                case "f": action = actions.findInPage
+                case "g": action = actions.findNext
                 case "=", "+": action = actions.zoomIn
                 case "-": action = actions.zoomOut
                 case "0": action = actions.resetZoom

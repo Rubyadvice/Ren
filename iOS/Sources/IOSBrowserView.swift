@@ -16,6 +16,7 @@ struct IOSBrowserView: View {
     @State private var session: BrowserSession
     @State private var address = ""
     @State private var toolbarExpanded = true
+    @State private var toolbarHidden = false
     @State private var toolbarAtTop = false
     @State private var tabSwitcher: IOSTabSwitcherState?
     @State private var showingTabGrid = false
@@ -24,6 +25,8 @@ struct IOSBrowserView: View {
     @State private var tabsButtonFrame: CGRect = .zero
     @State private var minimizingFlight: MinimizingTabFlight?
     @State private var minimizeTask: Task<Void, Never>?
+    @State private var tabGridHapticTick = 0
+    @State private var closeTabHapticTick = 0
     @FocusState private var editingAddress: Bool
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
@@ -48,7 +51,7 @@ struct IOSBrowserView: View {
 
     var body: some View {
         let tab = session.active
-        return pageContent(for: tab)
+        let content = pageContent(for: tab)
             .id(tab.id)
             .overlay {
                 if tab.page.fullscreenState == .notInFullscreen {
@@ -74,20 +77,29 @@ struct IOSBrowserView: View {
             .sensoryFeedback(.selection, trigger: clampedSwitcherIndex) { previous, current in
                 previous != nil && current != nil && previous != current
             }
+            .sensoryFeedback(.impact(weight: .medium), trigger: tabGridHapticTick)
+            .sensoryFeedback(.impact(weight: .light), trigger: closeTabHapticTick)
+            .sensoryFeedback(.impact(flexibility: .soft), trigger: session.tabs.count) { previous, current in
+                current > previous
+            }
+
+        return content
             .onAppear { session.openInitialPage() }
             .onChange(of: session.library.crispType) { session.updateCrispType() }
             .onChange(of: session.library.scrollBoostEnabled) { session.updatePerformanceSettings() }
             .onChange(of: session.library.trackerBlockingEnabled) { session.updatePerformanceSettings() }
+            .onChange(of: session.library.popupBlockingEnabled) { session.updatePerformanceSettings() }
             .onChange(of: session.library.globalPrivacyControlEnabled) { session.updatePerformanceSettings() }
             .onChange(of: tab.id) {
                 address = tab.address
                 editingAddress = false
+                if toolbarHidden { animateControls { toolbarHidden = false } }
             }
             .onChange(of: tab.address, initial: true) {
                 if !editingAddress { address = tab.address }
             }
             .onChange(of: tab.page.isLoading) { wasLoading, isLoading in
-                if wasLoading && !isLoading && tab.transition.cover != nil {
+                if wasLoading && !isLoading && tab.transition.awaitingPresentation {
                     tab.transition.clear()
                 }
             }
@@ -159,9 +171,13 @@ struct IOSBrowserView: View {
             }
             WebView(tab.page)
                 .background {
-                    WebViewTuning(zoomPercent: tab.zoomPercent, isStartPage: tab.isOnStartPage)
-                        .allowsHitTesting(false)
-                        .accessibilityHidden(true)
+                    WebViewTuning(
+                        zoomPercent: tab.zoomPercent,
+                        isStartPage: tab.isOnStartPage,
+                        bottomObscuredInset: (toolbarHidden || toolbarAtTop || tab.page.fullscreenState != .notInFullscreen) ? 0 : 64
+                    )
+                    .allowsHitTesting(false)
+                    .accessibilityHidden(true)
                 }
                 .webViewElementFullscreenBehavior(.enabled)
                 .webViewBackForwardNavigationGestures(.enabled)
@@ -169,7 +185,15 @@ struct IOSBrowserView: View {
                     max(0, Int((($0.contentOffset.y + $0.contentInsets.top) / 12).rounded()))
                 }) { previous, current in
                     // Cheap state first; tabStripPinned parses URLs.
-                    guard !editingAddress, !tab.page.isLoading, !tabStripPinned else { return }
+                    guard !editingAddress, !tab.page.isLoading else { return }
+                    if toolbarHidden && current != previous {
+                        animateControls {
+                            toolbarHidden = false
+                            toolbarExpanded = current < previous
+                        }
+                        return
+                    }
+                    guard !tabStripPinned else { return }
                     if current > previous && current > 3 && toolbarExpanded {
                         animateControls { toolbarExpanded = false }
                     } else if (current + 1 < previous || current <= 1) && !toolbarExpanded {
@@ -208,50 +232,91 @@ struct IOSBrowserView: View {
     }
 
     private func floatingToolbarOverlay(for tab: BrowserTab) -> some View {
-        IOSDraggableToolbar(
-            dockAtTop: toolbarAtTop && !editingAddress,
-            isExpanded: toolbarVisibleExpanded,
-            canSwipeTabs: !editingAddress && session.tabs.count > 1,
-            canDragVertically: !editingAddress,
-            reduceMotion: reduceMotion,
-            reduceTransparency: reduceTransparency,
-            contrast: contrast,
-            onTabSwipeStart: {
-                if session.active.thumbnail == nil { session.active.captureThumbnail() }
-                let anchor = session.tabs.firstIndex(where: { $0 === session.active }) ?? 0
-                withAnimation(reduceMotion ? nil : .spring(duration: 0.22, bounce: 0.0)) {
-                    tabSwitcher = IOSTabSwitcherState(anchorIndex: anchor, offset: 0)
-                }
-            },
-            onTabSwipeStep: { step in
-                if tabSwitcher?.offset != step {
-                    tabSwitcher?.offset = step
-                }
-            },
-            onTabSwipeEnd: {
-                let anchor = tabSwitcher?.anchorIndex ?? (session.tabs.firstIndex(where: { $0 === session.active }) ?? 0)
-                let offset = tabSwitcher?.offset ?? 0
-                withAnimation(reduceMotion ? nil : .easeOut(duration: 0.14)) {
-                    tabSwitcher = nil
-                }
-                guard !session.tabs.isEmpty else { return }
-                let targetIndex = min(max(anchor + offset, 0), session.tabs.count - 1)
-                let targetTab = session.tabs[targetIndex]
-                if targetTab !== session.active {
+        ZStack(alignment: .bottom) {
+            IOSDraggableToolbar(
+                dockAtTop: toolbarAtTop && !editingAddress,
+                isExpanded: toolbarVisibleExpanded,
+                isHidden: toolbarHidden && !editingAddress && !tabStripPinned,
+                canSwipeTabs: !editingAddress && session.tabs.count > 1,
+                canDragVertically: !editingAddress,
+                canLongPress: !editingAddress,
+                reduceMotion: reduceMotion,
+                reduceTransparency: reduceTransparency,
+                contrast: contrast,
+                onTabSwipeStart: {
+                    if session.active.thumbnail == nil { session.active.captureThumbnail() }
+                    let anchor = session.tabs.firstIndex(where: { $0 === session.active }) ?? 0
+                    withAnimation(reduceMotion ? nil : .spring(duration: 0.22, bounce: 0.0)) {
+                        tabSwitcher = IOSTabSwitcherState(anchorIndex: anchor, offset: 0)
+                    }
+                },
+                onTabSwipeStep: { step in
+                    if tabSwitcher?.offset != step {
+                        tabSwitcher?.offset = step
+                    }
+                },
+                onTabSwipeEnd: {
+                    let anchor = tabSwitcher?.anchorIndex ?? (session.tabs.firstIndex(where: { $0 === session.active }) ?? 0)
+                    let offset = tabSwitcher?.offset ?? 0
+                    withAnimation(reduceMotion ? nil : .easeOut(duration: 0.14)) {
+                        tabSwitcher = nil
+                    }
+                    guard !session.tabs.isEmpty else { return }
+                    let targetIndex = min(max(anchor + offset, 0), session.tabs.count - 1)
+                    let targetTab = session.tabs[targetIndex]
+                    if targetTab !== session.active {
+                        animateControls {
+                            session.select(targetTab)
+                            toolbarHidden = false
+                            toolbarExpanded = true
+                        }
+                    }
+                },
+                onFlickUpCloseTab: {
+                    closeTabHapticTick += 1
                     animateControls {
-                        session.select(targetTab)
+                        session.close(session.active)
+                        toolbarHidden = false
                         toolbarExpanded = true
                     }
+                },
+                onSwipeDownHideToolbar: {
+                    guard !tabStripPinned else { return }
+                    animateControls { toolbarHidden = true }
+                },
+                onLongPressTabGrid: {
+                    tabGridHapticTick += 1
+                    session.active.captureThumbnail()
+                    showingTabGrid = true
                 }
-            },
-            onVerticalSnap: { snapToTop in
-                animateControls { toolbarAtTop = snapToTop }
+            ) {
+                ZStack {
+                    if toolbarVisibleExpanded {
+                        expandedControls(for: tab)
+                            .transition(.opacity)
+                    } else {
+                        compactControls(for: tab)
+                            .transition(.opacity)
+                    }
+                }
             }
-        ) {
-            if toolbarVisibleExpanded {
-                expandedControls(for: tab)
-            } else {
-                compactControls(for: tab)
+
+            if toolbarHidden && !editingAddress && !tabStripPinned {
+                Color.clear
+                    .frame(height: 24)
+                    .contentShape(.rect)
+                    .gesture(
+                        DragGesture(minimumDistance: 8)
+                            .onEnded { value in
+                                if value.translation.height < -10 {
+                                    animateControls { toolbarHidden = false }
+                                }
+                            }
+                    )
+                    .onTapGesture {
+                        animateControls { toolbarHidden = false }
+                    }
+                    .accessibilityLabel("Show browser toolbar")
             }
         }
     }
@@ -321,6 +386,11 @@ struct IOSBrowserView: View {
             .padding(.horizontal, 10)
             .frame(height: 36)
             .background(.primary.opacity(0.07), in: Capsule())
+            .overlay(alignment: .bottom) {
+                AddressLoadingGlow(waiting: tab.transition.awaitingPresentation)
+                    .padding(.horizontal, 12)
+                    .padding(.bottom, 1)
+            }
 
             if !editingAddress {
                 Button {
@@ -375,6 +445,12 @@ struct IOSBrowserView: View {
             }
             .buttonStyle(.plain)
             .accessibilityLabel("Expand toolbar, \(tab.displayTitle)")
+            .accessibilityValue(tab.transition.awaitingPresentation ? "Loading" : "")
+            .overlay(alignment: .bottom) {
+                AddressLoadingGlow(waiting: tab.transition.awaitingPresentation)
+                    .padding(.horizontal, 10)
+                    .padding(.bottom, 2)
+            }
 
             if session.tabs.count > 1 {
                 Button {
@@ -498,7 +574,6 @@ struct IOSBrowserView: View {
             animateControls {
                 session.minimizeToTabBar(target)
                 toolbarExpanded = true
-                editingAddress = true
             }
             return
         }
@@ -533,7 +608,6 @@ struct IOSBrowserView: View {
             if minimizingFlight?.tabID == target.id {
                 minimizingFlight = nil
             }
-            editingAddress = true
         }
     }
 
@@ -550,31 +624,43 @@ struct IOSBrowserView: View {
             if minimizingFlight?.tabID == tabID {
                 minimizingFlight = nil
             }
-            editingAddress = true
         }
     }
 
     private func animateControls(_ action: () -> Void) {
-        withAnimation(reduceMotion ? nil : .spring(duration: 0.28, bounce: 0.08), action)
+        withAnimation(reduceMotion ? nil : .spring(duration: 0.34, bounce: 0.12), action)
     }
 }
 
 private struct IOSDraggableToolbar<Content: View>: View {
     let dockAtTop: Bool
     let isExpanded: Bool
+    let isHidden: Bool
     let canSwipeTabs: Bool
     let canDragVertically: Bool
+    let canLongPress: Bool
     let reduceMotion: Bool
     let reduceTransparency: Bool
     let contrast: ColorSchemeContrast
     let onTabSwipeStart: () -> Void
     let onTabSwipeStep: (Int) -> Void
     let onTabSwipeEnd: () -> Void
-    let onVerticalSnap: (Bool) -> Void
+    let onFlickUpCloseTab: () -> Void
+    let onSwipeDownHideToolbar: () -> Void
+    let onLongPressTabGrid: () -> Void
     @ViewBuilder let content: () -> Content
 
     @State private var verticalDragOffset: CGFloat = 0
     @State private var gestureMode: ToolbarGestureMode = .undecided
+    @State private var longPressTriggered = false
+
+    private var flickProgress: CGFloat {
+        min(1, max(0, -verticalDragOffset / 60))
+    }
+
+    private var hideDragProgress: CGFloat {
+        min(1, max(0, verticalDragOffset / 60))
+    }
 
     var body: some View {
         let drag = DragGesture(minimumDistance: 10)
@@ -585,20 +671,39 @@ private struct IOSDraggableToolbar<Content: View>: View {
                 handleDragEnded(value)
             }
 
+        let longPress = LongPressGesture(minimumDuration: 0.35)
+            .onEnded { _ in
+                guard canLongPress, gestureMode == .undecided else { return }
+                longPressTriggered = true
+                onLongPressTabGrid()
+                Task { @MainActor in
+                    try? await Task.sleep(for: .milliseconds(350))
+                    longPressTriggered = false
+                }
+            }
+
         VStack {
             if !dockAtTop { Spacer(minLength: 0) }
             surface {
                 content()
+                    .allowsHitTesting(gestureMode == .undecided && !longPressTriggered)
+                    .clipped()
             }
             .frame(maxWidth: isExpanded ? 540 : 250)
             .contentShape(Capsule())
-            .simultaneousGesture(drag)
+            .highPriorityGesture(drag)
+            .highPriorityGesture(longPress)
             .padding(.horizontal, 14)
             .padding(.top, dockAtTop ? 8 : 0)
             .padding(.bottom, dockAtTop ? 0 : 10)
-            .offset(y: verticalDragOffset)
+            .scaleEffect(1 - flickProgress * 0.04)
+            .opacity(isHidden ? 0 : (1 - flickProgress * 0.28 - hideDragProgress * 0.4))
+            .offset(y: isHidden ? (dockAtTop ? -100 : 110) : verticalDragOffset)
+            .allowsHitTesting(!isHidden)
             if dockAtTop { Spacer(minLength: 0) }
         }
+        .animation(reduceMotion ? nil : .spring(duration: 0.36, bounce: 0.14), value: isExpanded)
+        .animation(reduceMotion ? nil : .spring(duration: 0.32, bounce: 0.08), value: isHidden)
         .animation(reduceMotion ? nil : .spring(duration: 0.34, bounce: 0.12), value: dockAtTop)
     }
 
@@ -627,7 +732,7 @@ private struct IOSDraggableToolbar<Content: View>: View {
             if canSwipeTabs && abs(dx) >= 14 && abs(dx) > abs(dy) * 1.4 {
                 gestureMode = .tabSwipe
                 onTabSwipeStart()
-            } else if canDragVertically && abs(dy) >= 16 && abs(dy) > abs(dx) * 1.4 {
+            } else if canDragVertically && abs(dy) >= 14 && abs(dy) > abs(dx) * 1.4 {
                 gestureMode = .verticalDrag
             }
         }
@@ -636,7 +741,8 @@ private struct IOSDraggableToolbar<Content: View>: View {
         case .tabSwipe:
             onTabSwipeStep(Int((dx / 64).rounded()))
         case .verticalDrag:
-            verticalDragOffset = dy * 0.65
+            // Upward flick closes the current tab; downward swipe hides the toolbar fullscreen.
+            verticalDragOffset = max(-84, min(90, dy * 0.65))
         case .undecided:
             break
         }
@@ -650,13 +756,15 @@ private struct IOSDraggableToolbar<Content: View>: View {
         case .tabSwipe:
             onTabSwipeEnd()
         case .verticalDrag:
-            let predictedY = value.predictedEndTranslation.height
-            let targetTop = (!dockAtTop && predictedY < -90) ? true : ((dockAtTop && predictedY > 90) ? false : dockAtTop)
-            withAnimation(reduceMotion ? nil : .spring(duration: 0.34, bounce: 0.12)) {
+            let shouldClose = value.translation.height < -56 || value.predictedEndTranslation.height < -110
+            let shouldHide = value.translation.height > 40 || value.predictedEndTranslation.height > 85
+            withAnimation(reduceMotion ? nil : .spring(duration: 0.30, bounce: 0.12)) {
                 verticalDragOffset = 0
             }
-            if targetTop != dockAtTop {
-                onVerticalSnap(targetTop)
+            if shouldClose {
+                onFlickUpCloseTab()
+            } else if shouldHide {
+                onSwipeDownHideToolbar()
             }
         case .undecided:
             verticalDragOffset = 0

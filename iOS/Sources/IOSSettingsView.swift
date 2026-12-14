@@ -93,6 +93,7 @@ struct IOSSettingsView: View {
                 Toggle("Send Global Privacy Control (GPC)", isOn: $library.globalPrivacyControlEnabled)
             }
             Toggle("Block heavy ad & tracker scripts", isOn: $library.trackerBlockingEnabled)
+            Toggle("Block cookie & donation popups", isOn: $library.popupBlockingEnabled)
             Toggle("Async image decoding (Smooth Scroll)", isOn: $library.scrollBoostEnabled)
         } header: {
             Text("Privacy & Performance")

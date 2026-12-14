@@ -51,6 +51,12 @@ targets:
         group: Shared
       - path: ../Sources/MinimizingTabFlightView.swift
         group: Shared
+      - path: ../Sources/ModifiedLinkClicks.swift
+        group: Shared
+      - path: ../Sources/AddressLoadingGlow.swift
+        group: Shared
+      - path: ../Sources/ReaderAndFind.swift
+        group: Shared
       - path: ../Resources/Start.html
         group: Shared
         buildPhase: resources

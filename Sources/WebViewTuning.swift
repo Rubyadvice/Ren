@@ -83,16 +83,19 @@ import UIKit
 struct WebViewTuning: UIViewRepresentable {
     let zoomPercent: Int
     let isStartPage: Bool
+    var bottomObscuredInset: CGFloat = 0
 
     func makeUIView(context: Context) -> BridgeView { BridgeView() }
 
     func updateUIView(_ view: BridgeView, context: Context) {
         view.targetZoom = isStartPage ? 1.0 : CGFloat(zoomPercent) / 100.0
+        view.bottomObscuredInset = isStartPage ? 0 : bottomObscuredInset
         view.applyIfReady()
     }
 
     final class BridgeView: UIView {
         var targetZoom: CGFloat = 1.0
+        var bottomObscuredInset: CGFloat = 0
         private weak var webView: WKWebView?
         private var scheduledRetry = false
 
@@ -132,6 +135,13 @@ struct WebViewTuning: UIViewRepresentable {
         private func configure(_ wk: WKWebView) {
             if !wk.allowsBackForwardNavigationGestures {
                 wk.allowsBackForwardNavigationGestures = true
+            }
+            if wk.scrollView.contentInsetAdjustmentBehavior != .automatic {
+                wk.scrollView.contentInsetAdjustmentBehavior = .automatic
+            }
+            let targetInsets = UIEdgeInsets(top: 0, left: 0, bottom: bottomObscuredInset, right: 0)
+            if wk.obscuredContentInsets != targetInsets {
+                wk.obscuredContentInsets = targetInsets
             }
             if abs(wk.pageZoom - targetZoom) > 0.001 {
                 wk.pageZoom = targetZoom

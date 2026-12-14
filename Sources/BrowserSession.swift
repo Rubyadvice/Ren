@@ -11,6 +11,7 @@ final class BrowserTab: Identifiable {
     let transition = PageTransition()
     private(set) var navigationError: String?
     private(set) var zoomPercent: Int
+    private(set) var isReaderMode = false
     private(set) var thumbnail: PlatformImage?
     private var navigation: Task<Void, Never>?
     @ObservationIgnored private var navigationObserver: Task<Void, Never>?
@@ -20,8 +21,10 @@ final class BrowserTab: Identifiable {
     private var crispType: CrispType
     private var scrollBoostEnabled: Bool
     private var trackerBlockingEnabled: Bool
+    private var popupBlockingEnabled: Bool
     private var globalPrivacyControlEnabled: Bool
     private var attachedTrackerRules: WKContentRuleList?
+    private var attachedPopupRules: WKContentRuleList?
     private var typographyUpdate: Task<Void, Never>?
     private var thumbnailUpdate: Task<Void, Never>?
     private var trackerRuleUpdate: Task<Void, Never>?
@@ -31,11 +34,13 @@ final class BrowserTab: Identifiable {
         crispType: CrispType = CrispType(),
         scrollBoostEnabled: Bool = true,
         trackerBlockingEnabled: Bool = true,
+        popupBlockingEnabled: Bool = true,
         globalPrivacyControlEnabled: Bool = true
     ) {
         self.crispType = crispType
         self.scrollBoostEnabled = scrollBoostEnabled
         self.trackerBlockingEnabled = trackerBlockingEnabled
+        self.popupBlockingEnabled = popupBlockingEnabled
         self.globalPrivacyControlEnabled = globalPrivacyControlEnabled
         var configuration = WebPage.Configuration()
         if #available(macOS 27.0, iOS 27.0, *) {
@@ -52,6 +57,7 @@ final class BrowserTab: Identifiable {
         configuration.applicationNameForUserAgent = "Version/\(safariVersion) Safari/605.1.15"
         #else
         zoomPercent = 100
+        configuration.mediaPlaybackBehavior = .allowsInlinePlayback
         configuration.applicationNameForUserAgent =
             "Version/\(hostVersion.majorVersion).\(hostVersion.minorVersion) Mobile/15E148 Safari/604.1"
         #endif
@@ -60,16 +66,18 @@ final class BrowserTab: Identifiable {
             pageScripts.add(prepared)
             attachedTrackerRules = prepared
         }
+        if popupBlockingEnabled, let prepared = WebPerformanceBoost.preparedPopupRuleList {
+            pageScripts.add(prepared)
+            attachedPopupRules = prepared
+        }
         transition.globalPrivacyControlEnabled = globalPrivacyControlEnabled
         page = WebPage(configuration: configuration, navigationDecider: transition)
         transition.page = page
         transition.beforeNavigation = { [weak self] in
             await self?.ensureTrackerRulesAttached()
         }
-        #if os(macOS)
         pageScripts.add(ModifiedLinkClicks(transition: transition), contentWorld: ModifiedLinkClicks.world,
                         name: ModifiedLinkClicks.name)
-        #endif
         configurePageScripts()
         configureTrackerBlocking()
         navigationObserver = Task { [weak self, page] in
@@ -79,6 +87,7 @@ final class BrowserTab: Identifiable {
                         guard let self, !Task.isCancelled else { return }
                         switch event {
                         case .startedProvisionalNavigation:
+                            isReaderMode = false
                             discardThumbnail()
                         case .committed: transition.navigationDidCommit()
                         case .finished:
@@ -149,9 +158,18 @@ final class BrowserTab: Identifiable {
         applyCrispType()
     }
 
-    func setPerformanceSettings(scrollBoost: Bool, trackerBlocking: Bool, globalPrivacyControl: Bool) {
+    func setPerformanceSettings(scrollBoost: Bool, trackerBlocking: Bool, popupBlocking: Bool, globalPrivacyControl: Bool) {
+        var scriptsChanged = false
         if scrollBoostEnabled != scrollBoost {
             scrollBoostEnabled = scrollBoost
+            scriptsChanged = true
+        }
+        if popupBlockingEnabled != popupBlocking {
+            popupBlockingEnabled = popupBlocking
+            scriptsChanged = true
+            configureTrackerBlocking()
+        }
+        if scriptsChanged {
             configurePageScripts()
         }
         if trackerBlockingEnabled != trackerBlocking {
@@ -166,11 +184,12 @@ final class BrowserTab: Identifiable {
 
     private func configurePageScripts() {
         pageScripts.removeAllUserScripts()
-        #if os(macOS)
         pageScripts.addUserScript(ModifiedLinkClicks.script)
-        #endif
         if scrollBoostEnabled {
             pageScripts.addUserScript(WebPerformanceBoost.asyncImageDecodeScript)
+        }
+        if popupBlockingEnabled {
+            pageScripts.addUserScript(WebPerformanceBoost.popupDismissScript)
         }
         let css = crispType.stylesheet
         if !css.isEmpty, let literal = try? JSONEncoder().encode(css) {
@@ -186,35 +205,52 @@ final class BrowserTab: Identifiable {
     private func configureTrackerBlocking() {
         trackerRuleUpdate?.cancel()
         trackerRuleUpdate = nil
-        if !trackerBlockingEnabled {
-            if let attachedTrackerRules {
-                pageScripts.remove(attachedTrackerRules)
-                self.attachedTrackerRules = nil
-            }
-            return
+        if !trackerBlockingEnabled, let attachedTrackerRules {
+            pageScripts.remove(attachedTrackerRules)
+            self.attachedTrackerRules = nil
         }
-        guard attachedTrackerRules == nil else { return }
-        if let prepared = WebPerformanceBoost.preparedTrackerRuleList {
+        if !popupBlockingEnabled, let attachedPopupRules {
+            pageScripts.remove(attachedPopupRules)
+            self.attachedPopupRules = nil
+        }
+        if trackerBlockingEnabled && attachedTrackerRules == nil,
+           let prepared = WebPerformanceBoost.preparedTrackerRuleList {
             pageScripts.add(prepared)
             attachedTrackerRules = prepared
-            return
         }
+        if popupBlockingEnabled && attachedPopupRules == nil,
+           let prepared = WebPerformanceBoost.preparedPopupRuleList {
+            pageScripts.add(prepared)
+            attachedPopupRules = prepared
+        }
+        guard (trackerBlockingEnabled && attachedTrackerRules == nil)
+            || (popupBlockingEnabled && attachedPopupRules == nil) else { return }
         trackerRuleUpdate = Task { [weak self] in
             await self?.ensureTrackerRulesAttached()
         }
     }
 
     func ensureTrackerRulesAttached() async {
-        guard trackerBlockingEnabled, attachedTrackerRules == nil else { return }
-        if let prepared = WebPerformanceBoost.preparedTrackerRuleList {
-            pageScripts.add(prepared)
-            attachedTrackerRules = prepared
-            return
+        if trackerBlockingEnabled && attachedTrackerRules == nil {
+            if let prepared = WebPerformanceBoost.preparedTrackerRuleList {
+                pageScripts.add(prepared)
+                attachedTrackerRules = prepared
+            } else if let rules = await WebPerformanceBoost.trackerRuleList(),
+                      trackerBlockingEnabled, attachedTrackerRules == nil {
+                pageScripts.add(rules)
+                attachedTrackerRules = rules
+            }
         }
-        guard let rules = await WebPerformanceBoost.trackerRuleList(),
-              trackerBlockingEnabled, attachedTrackerRules == nil else { return }
-        pageScripts.add(rules)
-        attachedTrackerRules = rules
+        if popupBlockingEnabled && attachedPopupRules == nil {
+            if let prepared = WebPerformanceBoost.preparedPopupRuleList {
+                pageScripts.add(prepared)
+                attachedPopupRules = prepared
+            } else if let rules = await WebPerformanceBoost.popupRuleList(),
+                      popupBlockingEnabled, attachedPopupRules == nil {
+                pageScripts.add(rules)
+                attachedPopupRules = rules
+            }
+        }
     }
 
     private func applyCrispType() {
@@ -300,8 +336,51 @@ final class BrowserTab: Identifiable {
             navigationError = "The browser’s start page could not be opened."
             return
         }
+        isReaderMode = false
         discardThumbnail()
         runNavigation(holdStartPage: false) { page.load(html: html) }
+    }
+
+    func toggleReaderMode() {
+        guard !isOnStartPage else { return }
+        Task { [weak self] in
+            guard let self else { return }
+            if let active = try? await page.callJavaScript(ReaderMode.toggleScript, contentWorld: ReaderMode.world) as? Bool {
+                isReaderMode = active
+            }
+        }
+    }
+
+    func findInPage(_ query: String) async -> (current: Int, total: Int) {
+        guard !isOnStartPage else { return (0, 0) }
+        guard let result = try? await page.callJavaScript(
+            PageFind.searchScript,
+            arguments: ["query": query],
+            contentWorld: PageFind.world
+        ) as? [NSNumber], result.count == 2 else {
+            return (0, 0)
+        }
+        return (result[0].intValue, result[1].intValue)
+    }
+
+    func stepFind(forward: Bool) async -> (current: Int, total: Int) {
+        guard !isOnStartPage else { return (0, 0) }
+        guard let result = try? await page.callJavaScript(
+            PageFind.stepScript,
+            arguments: ["forward": forward],
+            contentWorld: PageFind.world
+        ) as? [NSNumber], result.count == 2 else {
+            return (0, 0)
+        }
+        return (result[0].intValue, result[1].intValue)
+    }
+
+    func clearFind() {
+        guard !isOnStartPage else { return }
+        Task { [weak self] in
+            guard let self else { return }
+            _ = try? await page.callJavaScript(PageFind.clearScript, contentWorld: PageFind.world)
+        }
     }
 
     func visit(_ url: URL) {
@@ -376,12 +455,97 @@ final class BrowserTab: Identifiable {
     }
 }
 
+#if os(macOS)
+struct SplitViewPair {
+    let left: BrowserTab
+    let right: BrowserTab
+
+    func contains(_ tab: BrowserTab) -> Bool {
+        left === tab || right === tab
+    }
+}
+
+enum TabSlot: Identifiable {
+    case single(BrowserTab)
+    case split(SplitViewPair)
+
+    var id: UUID {
+        switch self {
+        case .single(let tab): tab.id
+        case .split(let pair): pair.left.id
+        }
+    }
+
+    var primaryTab: BrowserTab {
+        switch self {
+        case .single(let tab): tab
+        case .split(let pair): pair.left
+        }
+    }
+
+    @MainActor
+    var displayTitle: String {
+        switch self {
+        case .single(let tab): tab.displayTitle
+        case .split(let pair): "\(pair.left.displayTitle) | \(pair.right.displayTitle)"
+        }
+    }
+
+    @MainActor
+    var subtitle: String {
+        switch self {
+        case .single(let tab):
+            return tab.page.url?.host() ?? "Start Page"
+        case .split(let pair):
+            let l = pair.left.page.url?.host() ?? "Start Page"
+            let r = pair.right.page.url?.host() ?? "Start Page"
+            return "\(l)  •  \(r)"
+        }
+    }
+
+    func contains(_ tab: BrowserTab) -> Bool {
+        switch self {
+        case .single(let candidate): candidate === tab
+        case .split(let pair): pair.contains(tab)
+        }
+    }
+}
+#endif
+
 @MainActor
 @Observable
 final class BrowserSession {
     let library: BrowserLibrary
     private(set) var active: BrowserTab
     private(set) var tabs: [BrowserTab]
+    #if os(macOS)
+    private(set) var splitGroups: [SplitViewPair] = []
+
+    var splitPair: SplitViewPair? {
+        splitGroups.first { $0.contains(active) }
+    }
+
+    var tabSlots: [TabSlot] {
+        var result: [TabSlot] = []
+        var consumed = Set<UUID>()
+        for tab in tabs {
+            guard !consumed.contains(tab.id) else { continue }
+            if let pair = splitGroups.first(where: { $0.contains(tab) }) {
+                consumed.insert(pair.left.id)
+                consumed.insert(pair.right.id)
+                result.append(.split(pair))
+            } else {
+                consumed.insert(tab.id)
+                result.append(.single(tab))
+            }
+        }
+        return result
+    }
+
+    var activeSlotIndex: Int {
+        tabSlots.firstIndex { $0.contains(active) } ?? 0
+    }
+    #endif
     private(set) var isScrolling = false
     // Each export waits for the previous one, including cancelled exports still inside WebKit.
     @ObservationIgnored fileprivate var previewTail: Task<Void, Never>?
@@ -414,10 +578,14 @@ final class BrowserSession {
         if library.trackerBlockingEnabled {
             WebPerformanceBoost.prewarmTrackerRuleList()
         }
+        if library.popupBlockingEnabled {
+            WebPerformanceBoost.prewarmPopupRuleList()
+        }
         let first = BrowserTab(
             crispType: library.crispType,
             scrollBoostEnabled: library.scrollBoostEnabled,
             trackerBlockingEnabled: library.trackerBlockingEnabled,
+            popupBlockingEnabled: library.popupBlockingEnabled,
             globalPrivacyControlEnabled: library.globalPrivacyControlEnabled
         )
         active = first
@@ -439,6 +607,7 @@ final class BrowserSession {
             crispType: library.crispType,
             scrollBoostEnabled: library.scrollBoostEnabled,
             trackerBlockingEnabled: library.trackerBlockingEnabled,
+            popupBlockingEnabled: library.popupBlockingEnabled,
             globalPrivacyControlEnabled: library.globalPrivacyControlEnabled
         )
         wireTab(tab)
@@ -450,6 +619,12 @@ final class BrowserSession {
         tab.transition.onOpenNewTab = { [weak self] url, activate in
             self?.openInNewTab(url, activate: activate)
         }
+        #if os(macOS)
+        tab.transition.onOpenSplitTab = { [weak self, weak tab] url in
+            guard let self else { return }
+            self.openSplitView(from: tab, url: url)
+        }
+        #endif
         tab.onThumbnailCapture = { [weak self, weak tab] image in
             guard let self, let tab else { return }
             previewOrder.removeAll { $0 == tab.id }
@@ -488,6 +663,65 @@ final class BrowserSession {
         #endif
     }
 
+    #if os(macOS)
+    func openSplitView(from source: BrowserTab? = nil, url: URL? = nil) {
+        let left = source ?? active
+        if let existing = splitGroups.first(where: { $0.contains(left) }) {
+            if let url {
+                let target = existing.left === left ? existing.right : existing.left
+                active = target
+                target.visit(url)
+            } else {
+                exitSplitView()
+            }
+            return
+        }
+        let right = makeTab()
+        if let leftIndex = tabs.firstIndex(where: { $0 === left }) {
+            tabs.insert(right, at: leftIndex + 1)
+        } else {
+            tabs.append(right)
+        }
+        splitGroups.append(SplitViewPair(left: left, right: right))
+        active = right
+        if let url {
+            right.visit(url)
+        }
+    }
+
+    func exitSplitView() {
+        guard let groupIndex = splitGroups.firstIndex(where: { $0.contains(active) }) else { return }
+        let pair = splitGroups.remove(at: groupIndex)
+        // Always keep `pair.left` as active so it stays in the primary WebView slot
+        // and never triggers SwiftUI double-binding of `pair.right`'s WebPage.
+        active = pair.left
+        if pair.right.isOnStartPage, let rightIndex = tabs.firstIndex(where: { $0 === pair.right }) {
+            pair.right.close()
+            tabs.remove(at: rightIndex)
+        }
+    }
+
+    func selectSlot(_ slot: TabSlot) {
+        if slot.contains(active) { return }
+        select(slot.primaryTab)
+    }
+
+    func closeSplitGroup(_ pair: SplitViewPair) {
+        splitGroups.removeAll { $0.left === pair.left && $0.right === pair.right }
+        let leftIndex = tabs.firstIndex(where: { $0 === pair.left }) ?? 0
+        let remaining = tabs.filter { !pair.contains($0) }
+        previewOrder.removeAll { $0 == pair.left.id || $0 == pair.right.id }
+        pair.left.close()
+        pair.right.close()
+        tabs = remaining
+        if let next = remaining.indices.contains(leftIndex - 1) ? remaining[leftIndex - 1]
+            : remaining.indices.contains(leftIndex) ? remaining[leftIndex]
+            : remaining.first {
+            active = next
+        }
+    }
+    #endif
+
     func openInNewTab(_ url: URL, activate: Bool = true) {
         let tab = makeTab()
         tabs.append(tab)
@@ -501,9 +735,16 @@ final class BrowserSession {
     }
 
     func cycleTab(forward: Bool) {
+        #if os(macOS)
+        let slots = tabSlots
+        guard slots.count > 1, let index = slots.firstIndex(where: { $0.contains(active) }) else { return }
+        let offset = forward ? 1 : slots.count - 1
+        selectSlot(slots[(index + offset) % slots.count])
+        #else
         guard tabs.count > 1, let index = tabs.firstIndex(where: { $0 === active }) else { return }
         let offset = forward ? 1 : tabs.count - 1
         select(tabs[(index + offset) % tabs.count])
+        #endif
     }
 
     func swipeTabs(by offset: Int) {
@@ -519,10 +760,14 @@ final class BrowserSession {
         if library.trackerBlockingEnabled {
             WebPerformanceBoost.prewarmTrackerRuleList()
         }
+        if library.popupBlockingEnabled {
+            WebPerformanceBoost.prewarmPopupRuleList()
+        }
         for tab in tabs {
             tab.setPerformanceSettings(
                 scrollBoost: library.scrollBoostEnabled,
                 trackerBlocking: library.trackerBlockingEnabled,
+                popupBlocking: library.popupBlockingEnabled,
                 globalPrivacyControl: library.globalPrivacyControlEnabled
             )
         }
@@ -548,6 +793,18 @@ final class BrowserSession {
     func close(_ tab: BrowserTab) {
         guard let index = tabs.firstIndex(where: { $0 === tab }) else { return }
         previewOrder.removeAll { $0 == tab.id }
+        #if os(macOS)
+        if let groupIndex = splitGroups.firstIndex(where: { $0.contains(tab) }) {
+            let pair = splitGroups.remove(at: groupIndex)
+            let remaining = pair.left === tab ? pair.right : pair.left
+            tab.close()
+            tabs.remove(at: index)
+            if active === tab {
+                active = remaining
+            }
+            return
+        }
+        #endif
         tab.close()
         if tabs.count == 1 {
             newTab()

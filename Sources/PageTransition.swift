@@ -16,6 +16,7 @@ final class PageTransition: WebPage.NavigationDeciding {
     var viewport: CGRect = .zero
     weak var page: WebPage?
     var onOpenNewTab: ((URL, Bool) -> Void)?
+    var onOpenSplitTab: ((URL) -> Void)?
     var beforeNavigation: (() async -> Void)?
     var globalPrivacyControlEnabled = true
     private var preparation = UUID()

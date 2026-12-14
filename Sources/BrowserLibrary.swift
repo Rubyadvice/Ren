@@ -57,6 +57,9 @@ final class BrowserLibrary {
     var trackerBlockingEnabled: Bool {
         didSet { defaults.set(trackerBlockingEnabled, forKey: "trackerBlockingEnabled") }
     }
+    var popupBlockingEnabled: Bool {
+        didSet { defaults.set(popupBlockingEnabled, forKey: "popupBlockingEnabled") }
+    }
     var globalPrivacyControlEnabled: Bool {
         didSet { defaults.set(globalPrivacyControlEnabled, forKey: "globalPrivacyControlEnabled") }
     }
@@ -99,6 +102,7 @@ final class BrowserLibrary {
         crispType = storedCrispType
         scrollBoostEnabled = defaults.object(forKey: "scrollBoostEnabled") as? Bool ?? true
         trackerBlockingEnabled = defaults.object(forKey: "trackerBlockingEnabled") as? Bool ?? true
+        popupBlockingEnabled = defaults.object(forKey: "popupBlockingEnabled") as? Bool ?? true
         globalPrivacyControlEnabled = defaults.object(forKey: "globalPrivacyControlEnabled") as? Bool ?? true
         let initialAppearance = defaults.string(forKey: "appearance").flatMap(AppearanceMode.init(rawValue:)) ?? .system
         appearance = initialAppearance
@@ -161,6 +165,34 @@ final class BrowserLibrary {
     func removeBookmark(_ bookmark: Bookmark) {
         do {
             try save(bookmarks.filter { $0.id != bookmark.id })
+        } catch {
+            bookmarkError = error.localizedDescription
+        }
+    }
+
+    func moveBookmark(fromID sourceID: String, toID destinationID: String, persist: Bool = true) {
+        guard sourceID != destinationID,
+              let fromIndex = bookmarks.firstIndex(where: { $0.id == sourceID }),
+              let toIndex = bookmarks.firstIndex(where: { $0.id == destinationID }) else { return }
+        var updated = bookmarks
+        updated.move(
+            fromOffsets: IndexSet(integer: fromIndex),
+            toOffset: toIndex > fromIndex ? toIndex + 1 : toIndex
+        )
+        if persist {
+            do {
+                try save(updated)
+            } catch {
+                bookmarkError = error.localizedDescription
+            }
+        } else {
+            bookmarks = updated
+        }
+    }
+
+    func persistBookmarks() {
+        do {
+            try save(bookmarks)
         } catch {
             bookmarkError = error.localizedDescription
         }

@@ -1,4 +1,5 @@
 import SwiftUI
+import UniformTypeIdentifiers
 
 struct IOSStartPageView: View {
     let library: BrowserLibrary
@@ -7,6 +8,7 @@ struct IOSStartPageView: View {
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.colorSchemeContrast) private var contrast
+    @State private var draggedBookmarkID: String?
 
     private let columns = [GridItem(.adaptive(minimum: 152), spacing: 12)]
 
@@ -58,7 +60,7 @@ struct IOSStartPageView: View {
                         }
                     }
                 }
-                .animation(reduceMotion ? nil : .spring(duration: 0.32, bounce: 0.08), value: library.bookmarks.count)
+                .animation(reduceMotion ? nil : .spring(duration: 0.28, bounce: 0.12), value: library.bookmarks.map(\.id))
                 .frame(maxWidth: 680, alignment: .leading)
                 .padding(.horizontal, 20)
                 .padding(.top, 36)
@@ -66,6 +68,12 @@ struct IOSStartPageView: View {
                 .frame(maxWidth: .infinity, minHeight: viewport.size.height, alignment: .bottom)
             }
             .defaultScrollAnchor(.bottom)
+            .onDrop(of: [.text], isTargeted: nil) { _ in
+                guard draggedBookmarkID != nil else { return false }
+                draggedBookmarkID = nil
+                library.persistBookmarks()
+                return true
+            }
         }
         .background {
             canvasBackground
@@ -106,10 +114,50 @@ struct IOSStartPageView: View {
             .contentShape(.rect)
         }
         .buttonStyle(.plain)
+        .opacity(draggedBookmarkID == bookmark.id ? 0.35 : 1)
+        .scaleEffect(draggedBookmarkID == bookmark.id ? 0.96 : 1)
+        .animation(reduceMotion ? nil : .spring(duration: 0.2, bounce: 0), value: draggedBookmarkID == bookmark.id)
+        .onDrag {
+            draggedBookmarkID = bookmark.id
+            return NSItemProvider(object: bookmark.id as NSString)
+        }
+        .onDrop(
+            of: [.text],
+            delegate: IOSBookmarkDropDelegate(
+                targetID: bookmark.id,
+                draggedID: $draggedBookmarkID,
+                library: library,
+                reduceMotion: reduceMotion
+            )
+        )
         .contextMenu {
             Button("Remove Bookmark", systemImage: "trash", role: .destructive) {
                 library.removeBookmark(bookmark)
             }
         }
+    }
+}
+
+private struct IOSBookmarkDropDelegate: DropDelegate {
+    let targetID: String
+    @Binding var draggedID: String?
+    let library: BrowserLibrary
+    let reduceMotion: Bool
+
+    func dropEntered(info: DropInfo) {
+        guard let sourceID = draggedID, sourceID != targetID else { return }
+        withAnimation(reduceMotion ? nil : .spring(duration: 0.28, bounce: 0.12)) {
+            library.moveBookmark(fromID: sourceID, toID: targetID, persist: false)
+        }
+    }
+
+    func dropUpdated(info: DropInfo) -> DropProposal? {
+        DropProposal(operation: .move)
+    }
+
+    func performDrop(info: DropInfo) -> Bool {
+        draggedID = nil
+        library.persistBookmarks()
+        return true
     }
 }

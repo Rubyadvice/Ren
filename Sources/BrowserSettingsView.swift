@@ -73,6 +73,7 @@ struct BrowserSettingsView: View {
                     Toggle("Send Global Privacy Control (GPC)", isOn: $library.globalPrivacyControlEnabled)
                 }
                 Toggle("Block heavy ad & tracker scripts", isOn: $library.trackerBlockingEnabled)
+                Toggle("Block cookie & donation popups", isOn: $library.popupBlockingEnabled)
                 Toggle("Async image decoding (Smooth Scroll)", isOn: $library.scrollBoostEnabled)
                 Text("Sends the native WebKit Sec-GPC: 1 preference signal, blocks third-party ad and session-replay scripts from the first request, and decodes images off the scroll paint path.")
                     .font(.callout)

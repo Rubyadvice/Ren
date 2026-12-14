@@ -61,6 +61,12 @@ struct RenApp: App {
                 Button("Reload or Stop") { actions?.reload() }
                     .keyboardShortcut("r")
                     .disabled(actions == nil)
+                Button("Find…") { actions?.findInPage?() }
+                    .keyboardShortcut("f")
+                    .disabled(actions?.findInPage == nil)
+                Button("Toggle Reader") { actions?.toggleReaderMode?() }
+                    .keyboardShortcut("r", modifiers: [.command, .shift])
+                    .disabled(actions?.toggleReaderMode == nil)
                 Button("Open Start Page") { actions?.openStartPage() }
                     .disabled(actions == nil)
                 Divider()

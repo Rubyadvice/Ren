@@ -2,19 +2,28 @@ import CoreGraphics
 
 struct FloatingToolbarLayout {
     static let height: CGFloat = 44
-    static let compactWidth: CGFloat = 250
+    static let compactWidth: CGFloat = 282
     static let bottomCenter = CGPoint(x: 0.5, y: 1)
 
     let width: CGFloat
     private let horizontal: ClosedRange<CGFloat>
     private let vertical: ClosedRange<CGFloat>
 
-    init(viewport: CGSize, expanded: Bool) {
+    init(viewport: CGSize, expanded: Bool, slotCount: Int = 2) {
         let sideInset: CGFloat = 16
         let topInset: CGFloat = 48
         let bottomInset: CGFloat = 16
 
-        width = max(0, min(expanded ? 620 : Self.compactWidth, viewport.width - sideInset * 2))
+        let targetWidth: CGFloat = if !expanded {
+            Self.compactWidth
+        } else if slotCount <= 1 {
+            436
+        } else if slotCount == 2 {
+            540
+        } else {
+            620
+        }
+        width = max(0, min(targetWidth, viewport.width - sideInset * 2))
         let left = sideInset + width / 2
         let top = topInset + Self.height / 2
         horizontal = left...max(left, viewport.width - left)
