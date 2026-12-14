@@ -34,7 +34,7 @@ trap 'exit 143' TERM
 app="$staging/Ren.app"
 contents="$app/Contents"
 mkdir -p "$contents/MacOS" "$contents/Resources" "$staging/Sources"
-cp -X "$project"/Sources/*.swift "$staging/Sources/"
+find "$project/Sources" -name '*.swift' -exec cp -X {} "$staging/Sources/" \;
 cp -X "$project/Resources/Info.plist" "$contents/Info.plist"
 cp -X "$project/Resources/Start.html" "$project/Resources/AppIcon.icns" "$contents/Resources/"
 

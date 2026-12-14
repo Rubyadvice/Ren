@@ -9,6 +9,7 @@ final class BrowserTab: Identifiable {
     let id = UUID()
     let page: WebPage
     let transition = PageTransition()
+    let shieldTelemetry = TabShieldTelemetry()
     private(set) var navigationError: String?
     private(set) var zoomPercent: Int
     private(set) var isReaderMode = false
@@ -22,9 +23,12 @@ final class BrowserTab: Identifiable {
     private var scrollBoostEnabled: Bool
     private var trackerBlockingEnabled: Bool
     private var popupBlockingEnabled: Bool
+    private var autoDismissBannersEnabled: Bool
+    private var shadowShieldEnabled: Bool
     private var globalPrivacyControlEnabled: Bool
     private var attachedTrackerRules: WKContentRuleList?
     private var attachedPopupRules: WKContentRuleList?
+    private var attachedShieldRules: WKContentRuleList?
     private var typographyUpdate: Task<Void, Never>?
     private var thumbnailUpdate: Task<Void, Never>?
     private var trackerRuleUpdate: Task<Void, Never>?
@@ -35,12 +39,16 @@ final class BrowserTab: Identifiable {
         scrollBoostEnabled: Bool = true,
         trackerBlockingEnabled: Bool = true,
         popupBlockingEnabled: Bool = true,
+        autoDismissBannersEnabled: Bool = true,
+        shadowShieldEnabled: Bool = true,
         globalPrivacyControlEnabled: Bool = true
     ) {
         self.crispType = crispType
         self.scrollBoostEnabled = scrollBoostEnabled
         self.trackerBlockingEnabled = trackerBlockingEnabled
         self.popupBlockingEnabled = popupBlockingEnabled
+        self.autoDismissBannersEnabled = autoDismissBannersEnabled
+        self.shadowShieldEnabled = shadowShieldEnabled
         self.globalPrivacyControlEnabled = globalPrivacyControlEnabled
         var configuration = WebPage.Configuration()
         if #available(macOS 27.0, iOS 27.0, *) {
@@ -70,6 +78,10 @@ final class BrowserTab: Identifiable {
             pageScripts.add(prepared)
             attachedPopupRules = prepared
         }
+        if ShieldEngine.shared.enabled, let shieldRules = ShieldEngine.shared.activeRuleList {
+            pageScripts.add(shieldRules)
+            attachedShieldRules = shieldRules
+        }
         transition.globalPrivacyControlEnabled = globalPrivacyControlEnabled
         page = WebPage(configuration: configuration, navigationDecider: transition)
         transition.page = page
@@ -78,6 +90,10 @@ final class BrowserTab: Identifiable {
         }
         pageScripts.add(ModifiedLinkClicks(transition: transition), contentWorld: ModifiedLinkClicks.world,
                         name: ModifiedLinkClicks.name)
+        pageScripts.add(TabShieldMessageHandler(telemetry: shieldTelemetry, engine: ShieldEngine.shared, page: page),
+                        contentWorld: ShieldEngine.world, name: ShieldEngine.telemetryMessageName)
+        pageScripts.add(SponsorBlockMessageHandler(page: page),
+                        contentWorld: SponsorBlock.world, name: SponsorBlock.messageName)
         configurePageScripts()
         configureTrackerBlocking()
         navigationObserver = Task { [weak self, page] in
@@ -88,11 +104,17 @@ final class BrowserTab: Identifiable {
                         switch event {
                         case .startedProvisionalNavigation:
                             isReaderMode = false
+                            shieldTelemetry.reset()
                             discardThumbnail()
-                        case .committed: transition.navigationDidCommit()
+                        case .committed:
+                            transition.navigationDidCommit()
+                            applyShieldCosmeticCSS()
+                            applyAdaptiveDarkMode(active: owner?.effectiveAdaptiveDarkMode ?? false)
                         case .finished:
                             transition.clear()
                             applyCrispType()
+                            applyShieldCosmeticCSS()
+                            applyAdaptiveDarkMode(active: owner?.effectiveAdaptiveDarkMode ?? false)
                             captureThumbnail(delayMilliseconds: 250)
                         default: break
                         }
@@ -113,7 +135,82 @@ final class BrowserTab: Identifiable {
 
     var displayTitle: String {
         if !page.title.isEmpty { return page.title }
-        return page.url?.host() ?? "Start Page"
+        return siteName ?? page.url?.host() ?? "Start Page"
+    }
+
+    /// Clean human-readable website name derived from the current URL (e.g. `https://www.google.com` -> `"Google"`).
+    var siteName: String? {
+        guard let url = page.url, url.scheme != "about", let rawHost = url.host(), !rawHost.isEmpty else {
+            return nil
+        }
+        return Self.friendlySiteName(forHost: rawHost)
+    }
+
+    private static let knownSiteNames: [String: String] = [
+        "google": "Google",
+        "youtube": "YouTube",
+        "x": "X",
+        "twitter": "X",
+        "github": "GitHub",
+        "apple": "Apple",
+        "icloud": "iCloud",
+        "amazon": "Amazon",
+        "instagram": "Instagram",
+        "facebook": "Facebook",
+        "tiktok": "TikTok",
+        "reddit": "Reddit",
+        "wikipedia": "Wikipedia",
+        "linkedin": "LinkedIn",
+        "whatsapp": "WhatsApp",
+        "chatgpt": "ChatGPT",
+        "openai": "OpenAI",
+        "stackoverflow": "Stack Overflow",
+        "netflix": "Netflix",
+        "spotify": "Spotify",
+        "ebay": "eBay",
+        "paypal": "PayPal",
+        "imdb": "IMDb",
+        "bbc": "BBC",
+        "cnn": "CNN",
+        "espn": "ESPN",
+        "nytimes": "NYTimes",
+        "twitch": "Twitch",
+        "discord": "Discord",
+        "rumble": "Rumble",
+        "gemini": "Gemini",
+    ]
+
+    private static let twoPartSuffixes: Set<String> = [
+        "co.uk", "org.uk", "ac.uk", "gov.uk",
+        "com.au", "net.au", "org.au",
+        "co.jp", "ne.jp", "or.jp",
+        "com.br", "co.nz", "co.in", "com.mx", "co.za", "co.kr",
+    ]
+
+    private static func friendlySiteName(forHost rawHost: String) -> String {
+        var host = rawHost.lowercased()
+        for prefix in ["www.", "m.", "mobile.", "web.", "en."] where host.hasPrefix(prefix) {
+            host.removeFirst(prefix.count)
+            break
+        }
+        let parts = host.split(separator: ".").map(String.init)
+        guard !parts.isEmpty else { return rawHost }
+
+        let core: String
+        if parts.count == 1 {
+            core = parts[0]
+        } else if parts.count >= 3 && twoPartSuffixes.contains("\(parts[parts.count - 2]).\(parts[parts.count - 1])") {
+            core = parts[parts.count - 3]
+        } else if parts.count >= 3 && parts[0] == "gemini" && parts[1] == "google" {
+            core = "gemini"
+        } else {
+            core = parts[parts.count - 2]
+        }
+
+        if let branded = knownSiteNames[core] {
+            return branded
+        }
+        return core.prefix(1).uppercased() + core.dropFirst()
     }
 
     var address: String {
@@ -158,7 +255,14 @@ final class BrowserTab: Identifiable {
         applyCrispType()
     }
 
-    func setPerformanceSettings(scrollBoost: Bool, trackerBlocking: Bool, popupBlocking: Bool, globalPrivacyControl: Bool) {
+    func setPerformanceSettings(
+        scrollBoost: Bool,
+        trackerBlocking: Bool,
+        popupBlocking: Bool,
+        autoDismissBanners: Bool,
+        shadowShield: Bool,
+        globalPrivacyControl: Bool
+    ) {
         var scriptsChanged = false
         if scrollBoostEnabled != scrollBoost {
             scrollBoostEnabled = scrollBoost
@@ -168,6 +272,14 @@ final class BrowserTab: Identifiable {
             popupBlockingEnabled = popupBlocking
             scriptsChanged = true
             configureTrackerBlocking()
+        }
+        if autoDismissBannersEnabled != autoDismissBanners {
+            autoDismissBannersEnabled = autoDismissBanners
+            scriptsChanged = true
+        }
+        if shadowShieldEnabled != shadowShield {
+            shadowShieldEnabled = shadowShield
+            scriptsChanged = true
         }
         if scriptsChanged {
             configurePageScripts()
@@ -190,6 +302,18 @@ final class BrowserTab: Identifiable {
         }
         if popupBlockingEnabled {
             pageScripts.addUserScript(WebPerformanceBoost.popupDismissScript)
+        }
+        if autoDismissBannersEnabled {
+            pageScripts.addUserScript(WebPerformanceBoost.bannerDismissScript)
+        }
+        if shadowShieldEnabled {
+            pageScripts.addUserScript(ShadowShield.userScript)
+        }
+        if ShieldEngine.shared.enabled {
+            pageScripts.addUserScript(ShieldEngine.telemetryUserScript)
+        }
+        if ShieldEngine.shared.sponsorBlockEnabled {
+            pageScripts.addUserScript(SponsorBlock.userScript)
         }
         let css = crispType.stylesheet
         if !css.isEmpty, let literal = try? JSONEncoder().encode(css) {
@@ -261,6 +385,44 @@ final class BrowserTab: Identifiable {
             guard let self, !Task.isCancelled else { return }
             _ = try? await page.callJavaScript(CrispType.installScript, arguments: ["css": css],
                                                contentWorld: crispTypeWorld)
+        }
+    }
+
+    func syncShieldRules() {
+        if let attachedShieldRules {
+            pageScripts.remove(attachedShieldRules)
+            self.attachedShieldRules = nil
+        }
+        if ShieldEngine.shared.enabled, let latest = ShieldEngine.shared.activeRuleList {
+            pageScripts.add(latest)
+            attachedShieldRules = latest
+        }
+        configurePageScripts()
+        applyShieldCosmeticCSS()
+    }
+
+    func applyShieldCosmeticCSS() {
+        guard !isOnStartPage else { return }
+        let css = ShieldEngine.shared.cosmeticStylesheet(forHost: page.url?.host())
+        Task { [weak self] in
+            guard let self else { return }
+            _ = try? await page.callJavaScript(
+                ShieldEngine.injectCosmeticCSSScript,
+                arguments: ["css": css],
+                contentWorld: ShieldEngine.world
+            )
+        }
+    }
+
+    func applyAdaptiveDarkMode(active: Bool) {
+        guard !isOnStartPage else { return }
+        Task { [weak self] in
+            guard let self else { return }
+            _ = try? await page.callJavaScript(
+                AdaptiveDarkMode.applyScript,
+                arguments: ["active": active],
+                contentWorld: AdaptiveDarkMode.world
+            )
         }
     }
 
@@ -516,8 +678,19 @@ enum TabSlot: Identifiable {
 @Observable
 final class BrowserSession {
     let library: BrowserLibrary
+    let downloader = BrowserDownloader()
+    private(set) var systemIsDark = false
     private(set) var active: BrowserTab
     private(set) var tabs: [BrowserTab]
+
+    var effectiveAdaptiveDarkMode: Bool {
+        guard library.adaptiveDarkModeEnabled else { return false }
+        switch library.appearance {
+        case .dark: return true
+        case .light: return false
+        case .system: return systemIsDark
+        }
+    }
     #if os(macOS)
     private(set) var splitGroups: [SplitViewPair] = []
 
@@ -575,6 +748,7 @@ final class BrowserSession {
 
     init(library: BrowserLibrary) {
         self.library = library
+        ShieldEngine.shared.startIfNeeded()
         if library.trackerBlockingEnabled {
             WebPerformanceBoost.prewarmTrackerRuleList()
         }
@@ -586,6 +760,8 @@ final class BrowserSession {
             scrollBoostEnabled: library.scrollBoostEnabled,
             trackerBlockingEnabled: library.trackerBlockingEnabled,
             popupBlockingEnabled: library.popupBlockingEnabled,
+            autoDismissBannersEnabled: library.autoDismissBannersEnabled,
+            shadowShieldEnabled: library.shadowShieldEnabled,
             globalPrivacyControlEnabled: library.globalPrivacyControlEnabled
         )
         active = first
@@ -608,6 +784,8 @@ final class BrowserSession {
             scrollBoostEnabled: library.scrollBoostEnabled,
             trackerBlockingEnabled: library.trackerBlockingEnabled,
             popupBlockingEnabled: library.popupBlockingEnabled,
+            autoDismissBannersEnabled: library.autoDismissBannersEnabled,
+            shadowShieldEnabled: library.shadowShieldEnabled,
             globalPrivacyControlEnabled: library.globalPrivacyControlEnabled
         )
         wireTab(tab)
@@ -618,6 +796,15 @@ final class BrowserSession {
         tab.owner = self
         tab.transition.onOpenNewTab = { [weak self] url, activate in
             self?.openInNewTab(url, activate: activate)
+        }
+        tab.transition.onDownload = { [weak self, weak tab] url, suggestedFilename in
+            guard let self, let tab else { return }
+            self.downloader.startDownload(
+                from: url,
+                suggestedFilename: suggestedFilename,
+                referer: tab.page.url,
+                page: tab.page
+            )
         }
         #if os(macOS)
         tab.transition.onOpenSplitTab = { [weak self, weak tab] url in
@@ -768,8 +955,24 @@ final class BrowserSession {
                 scrollBoost: library.scrollBoostEnabled,
                 trackerBlocking: library.trackerBlockingEnabled,
                 popupBlocking: library.popupBlockingEnabled,
+                autoDismissBanners: library.autoDismissBannersEnabled,
+                shadowShield: library.shadowShieldEnabled,
                 globalPrivacyControl: library.globalPrivacyControlEnabled
             )
+        }
+    }
+
+    func syncShieldRules() {
+        for tab in tabs {
+            tab.syncShieldRules()
+        }
+    }
+
+    func updateAdaptiveDarkMode(systemIsDark: Bool) {
+        self.systemIsDark = systemIsDark
+        let active = effectiveAdaptiveDarkMode
+        for tab in tabs {
+            tab.applyAdaptiveDarkMode(active: active)
         }
     }
 

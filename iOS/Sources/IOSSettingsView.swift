@@ -18,6 +18,7 @@ struct IOSSettingsView: View {
                 appearanceSection
                 homepageSection
                 bookmarksSection
+                shieldSection
                 performanceSection
                 crispTypeSection
             }
@@ -29,7 +30,7 @@ struct IOSSettingsView: View {
                 }
             }
             .onAppear { homepageInput = library.homepage?.absoluteString ?? "" }
-            .fileImporter(isPresented: $importing, allowedContentTypes: [.html]) { result in
+            .fileImporter(isPresented: $importing, allowedContentTypes: [.html, .propertyList, .json]) { result in
                 Task { await importBookmarks(result) }
             }
         }
@@ -44,6 +45,18 @@ struct IOSSettingsView: View {
                 }
             }
             .pickerStyle(.segmented)
+            Toggle("Weather Sky start page background", isOn: $library.weatherSkyBackgroundEnabled)
+            if library.weatherSkyBackgroundEnabled {
+                Picker("Weather", selection: $library.weatherSkyScene) {
+                    ForEach(WeatherSkyScene.allCases) { scene in
+                        Text(scene.label).tag(scene)
+                    }
+                }
+                if library.weatherSkyScene == .automatic {
+                    LiveWeatherStatusView()
+                }
+                Toggle("Sky debug HUD", isOn: Bindable(SkyEnvironment.shared).hudVisible)
+            }
         }
     }
 
@@ -77,13 +90,39 @@ struct IOSSettingsView: View {
 
     private var bookmarksSection: some View {
         Section {
-            Button("Import Bookmarks…") { importing = true }
+            Button("Import from Safari…", systemImage: "safari") { importing = true }
+                .disabled(readingBookmarks)
+            Button("Import from Chrome…", systemImage: "globe") { importing = true }
+                .disabled(readingBookmarks)
+            Button("Import from File…", systemImage: "doc") { importing = true }
                 .disabled(readingBookmarks)
             feedback(status: importStatus, error: importError)
         } header: {
             Text("Bookmarks")
         } footer: {
-            Text("Choose a bookmarks HTML export from Safari, Chrome, Firefox, or another browser in Files.")
+            Text("Choose an exported bookmarks file (HTML, Safari plist, or Chrome JSON) from Safari, Chrome, or another browser in Files.")
+        }
+    }
+
+    private var shieldSection: some View {
+        @Bindable var shield = ShieldEngine.shared
+        return Section {
+            Toggle("Enable Ren Shield (Ads & Trackers)", isOn: $shield.enabled)
+            Toggle("YouTube SponsorBlock", isOn: $shield.sponsorBlockEnabled)
+            ForEach(shield.filterLists) { list in
+                Toggle(list.name, isOn: Binding(
+                    get: { list.enabled },
+                    set: { shield.setListEnabled(list.id, enabled: $0) }
+                ))
+            }
+            Button(shield.isUpdatingLists ? "Updating Filter Lists…" : "Update Filter Lists Now") {
+                Task { await shield.refreshLists(force: true) }
+            }
+            .disabled(shield.isUpdatingLists)
+        } header: {
+            Text("Ren Shield")
+        } footer: {
+            Text("\(shield.compiledRuleCount.formatted()) compiled rules · cold start \(shield.coldStartMilliseconds) ms.")
         }
     }
 
@@ -92,13 +131,15 @@ struct IOSSettingsView: View {
             if #available(iOS 27.0, *) {
                 Toggle("Send Global Privacy Control (GPC)", isOn: $library.globalPrivacyControlEnabled)
             }
+            Toggle("ShadowShield (Block accidental PII & EXIF leaks)", isOn: $library.shadowShieldEnabled)
             Toggle("Block heavy ad & tracker scripts", isOn: $library.trackerBlockingEnabled)
             Toggle("Block cookie & donation popups", isOn: $library.popupBlockingEnabled)
+            Toggle("Auto-dismiss promo banners & popups", isOn: $library.autoDismissBannersEnabled)
             Toggle("Async image decoding (Smooth Scroll)", isOn: $library.scrollBoostEnabled)
         } header: {
             Text("Privacy & Performance")
         } footer: {
-            Text("Sends the native WebKit Sec-GPC: 1 preference signal, blocks third-party ad and session-replay scripts from the first request, and decodes images off the scroll paint path.")
+            Text("ShadowShield stays invisible while typing and pops up only to block accidental personal data leaks or strip EXIF metadata from uploaded photos.")
         }
     }
 

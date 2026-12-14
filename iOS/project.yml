@@ -41,6 +41,10 @@ targets:
         group: Shared
       - path: ../Sources/BookmarkHTML.swift
         group: Shared
+      - path: ../Sources/BookmarksManagerView.swift
+        group: Shared
+      - path: ../Sources/BrowserDownloader.swift
+        group: Shared
       - path: ../Sources/FloatingToolbarLayout.swift
         group: Shared
       - path: ../Sources/PlatformImage.swift
@@ -49,14 +53,42 @@ targets:
         group: Shared
       - path: ../Sources/WebPerformanceBoost.swift
         group: Shared
+      - path: ../Sources/WeatherSkyBackgroundView.swift
+        group: Shared
+      - path: ../Sources/SkyWeatherParams.swift
+        group: Shared
+      - path: ../Sources/SkyCelestial.swift
+        group: Shared
+      - path: ../Sources/SkyShaderSource.swift
+        group: Shared
+      - path: ../Sources/SkyRenderer.swift
+        group: Shared
+      - path: ../Sources/SkyEngineView.swift
+        group: Shared
+      - path: ../Sources/SkyDebugHUD.swift
+        group: Shared
       - path: ../Sources/MinimizingTabFlightView.swift
         group: Shared
       - path: ../Sources/ModifiedLinkClicks.swift
         group: Shared
       - path: ../Sources/AddressLoadingGlow.swift
         group: Shared
+      - path: ../Sources/AdaptiveDarkMode.swift
+        group: Shared
       - path: ../Sources/ReaderAndFind.swift
         group: Shared
+      - path: ../Sources/ShadowShield.swift
+        group: Shared
+      - path: ../Sources/Shield/ShieldModels.swift
+        group: Shield
+      - path: ../Sources/Shield/AdblockRuleCompiler.swift
+        group: Shield
+      - path: ../Sources/Shield/FilterListUpdater.swift
+        group: Shield
+      - path: ../Sources/Shield/ShieldEngine.swift
+        group: Shield
+      - path: ../Sources/Shield/SponsorBlock.swift
+        group: Shield
       - path: ../Resources/Start.html
         group: Shared
         buildPhase: resources
@@ -84,4 +116,5 @@ targets:
         NSAppTransportSecurity:
           NSAllowsArbitraryLoadsInWebContent: true
         ITSAppUsesNonExemptEncryption: false
+        NSLocationWhenInUseUsageDescription: "Ren uses your approximate location to match the start page sky to your current weather."
         CADisableMinimumFrameDurationOnPhone: true

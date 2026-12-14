@@ -9,12 +9,14 @@ struct FloatingToolbarLayout {
     private let horizontal: ClosedRange<CGFloat>
     private let vertical: ClosedRange<CGFloat>
 
-    init(viewport: CGSize, expanded: Bool, slotCount: Int = 2) {
+    init(viewport: CGSize, expanded: Bool, slotCount: Int = 2, isStartPage: Bool = false) {
         let sideInset: CGFloat = 16
         let topInset: CGFloat = 48
         let bottomInset: CGFloat = 16
 
         let targetWidth: CGFloat = if !expanded {
+            Self.compactWidth
+        } else if isStartPage && slotCount <= 1 {
             Self.compactWidth
         } else if slotCount <= 1 {
             436

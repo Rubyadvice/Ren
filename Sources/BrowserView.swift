@@ -38,6 +38,7 @@ struct BrowserView: View {
     @FocusState private var editingTabID: UUID?
     @FocusState private var findFocused: Bool
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.colorScheme) private var colorScheme
     @Environment(\.controlActiveState) private var controlActiveState
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
@@ -67,19 +68,27 @@ struct BrowserView: View {
                     .accessibilityHidden(true)
             }
             .overlay(alignment: .topTrailing) {
-                if showingFindBar && !tab.isOnStartPage && tab.page.fullscreenState == .notInFullscreen {
-                    findBar(for: tab)
-                        .padding(.top, 16)
-                        .padding(.trailing, 18)
-                        .transition(.opacity.combined(with: .move(edge: .top)))
+                VStack(alignment: .trailing, spacing: 8) {
+                    if showingFindBar && !tab.isOnStartPage && tab.page.fullscreenState == .notInFullscreen {
+                        findBar(for: tab)
+                            .transition(.opacity.combined(with: .move(edge: .top)))
+                    }
+                    if let download = session.downloader.latest, tab.page.fullscreenState == .notInFullscreen {
+                        downloadToast(download)
+                            .transition(.opacity.combined(with: .move(edge: .top)))
+                    }
                 }
+                .padding(.top, 16)
+                .padding(.trailing, 18)
+                .animation(reduceMotion ? nil : .spring(duration: 0.28, bounce: 0.08), value: session.downloader.latest)
             }
             .overlay {
                 if showingTabOverview && showsControls && tab.page.fullscreenState == .notInFullscreen {
                     let layout = FloatingToolbarLayout(
                         viewport: viewportSize,
                         expanded: tabStripVisible,
-                        slotCount: session.tabSlots.count
+                        slotCount: session.tabSlots.count,
+                        isStartPage: tab.isOnStartPage && editingTabID == nil
                     )
                     DesktopTabOverviewView(
                         slots: session.tabSlots,
@@ -128,12 +137,21 @@ struct BrowserView: View {
             .frame(minWidth: 660, minHeight: 420)
             .navigationTitle(tab.displayTitle)
         return content
-            .onAppear { session.openInitialPage() }
+            .onAppear {
+                session.openInitialPage()
+                session.updateAdaptiveDarkMode(systemIsDark: colorScheme == .dark)
+            }
+            .onChange(of: colorScheme) { session.updateAdaptiveDarkMode(systemIsDark: colorScheme == .dark) }
+            .onChange(of: session.library.appearance) { session.updateAdaptiveDarkMode(systemIsDark: colorScheme == .dark) }
+            .onChange(of: session.library.adaptiveDarkModeEnabled) { session.updateAdaptiveDarkMode(systemIsDark: colorScheme == .dark) }
             .onChange(of: session.library.crispType) { session.updateCrispType() }
             .onChange(of: session.library.scrollBoostEnabled) { session.updatePerformanceSettings() }
             .onChange(of: session.library.trackerBlockingEnabled) { session.updatePerformanceSettings() }
             .onChange(of: session.library.popupBlockingEnabled) { session.updatePerformanceSettings() }
+            .onChange(of: session.library.autoDismissBannersEnabled) { session.updatePerformanceSettings() }
+            .onChange(of: session.library.shadowShieldEnabled) { session.updatePerformanceSettings() }
             .onChange(of: session.library.globalPrivacyControlEnabled) { session.updatePerformanceSettings() }
+            .onChange(of: ShieldEngine.shared.ruleGeneration) { session.syncShieldRules() }
             // Scroll start/stop is read inside this modifier so it never re-runs the whole window body.
             .modifier(ToolbarHoverTask(session: session, pointer: pointerOverToolbar) { await updateToolbarHover() })
             .onChange(of: tab.page.fullscreenState) {
@@ -382,12 +400,20 @@ struct BrowserView: View {
             anchor: $toolbarAnchor,
             isExpanded: tabStripVisible,
             isPinned: tabStripPinned,
+            isStartPageCompact: tab.isOnStartPage && editingTabID == nil,
             slotCount: session.tabSlots.count,
             isSplitView: session.splitPair != nil,
             showingTabOverview: showingTabOverview,
             canBookmark: canBookmark,
             canUsePageTools: canUsePageTools,
             isReaderMode: tab.isReaderMode,
+            zoomPercent: tab.zoomPercent,
+            adaptiveDarkMode: session.library.adaptiveDarkModeEnabled,
+            shieldHost: tab.page.url?.host(),
+            shieldPaused: ShieldEngine.shared.isPaused(host: tab.page.url?.host()),
+            shieldBlockedCount: tab.shieldTelemetry.totalBlocked,
+            shieldAdsBlocked: tab.shieldTelemetry.adsBlocked,
+            shieldTrackersBlocked: tab.shieldTelemetry.trackersBlocked,
             reduceMotion: reduceMotion,
             reduceTransparency: reduceTransparency,
             contrast: contrast,
@@ -403,14 +429,27 @@ struct BrowserView: View {
             onNewTab: openTab,
             onSplitView: openSplitView,
             onExitSplitView: { session.exitSplitView() },
+            onToggleSiteShield: {
+                Task { @MainActor in
+                    await ShieldEngine.shared.togglePauseAndApply(for: tab.page.url?.host())
+                    session.syncShieldRules()
+                    tab.reloadOrStop()
+                }
+            },
             onBookmark: { bookmark(tab) },
             onToggleReader: { tab.toggleReaderMode() },
             onFind: openFindBar,
+            onZoomIn: { tab.setZoom(tab.zoomPercent + 10) },
+            onZoomOut: { tab.setZoom(tab.zoomPercent - 10) },
+            onResetZoom: { tab.setZoom(100) },
+            onToggleAdaptiveDarkMode: { session.library.adaptiveDarkModeEnabled.toggle() },
             onRecenter: recenterToolbar,
             onToggleExpansion: toggleToolbarExpansion
         ) {
-            navigationControls
-            Divider().frame(height: 16)
+            if !tab.isOnStartPage {
+                navigationControls
+                Divider().frame(height: 16)
+            }
             tabStrip
         } compactContent: {
             compactControls
@@ -420,8 +459,15 @@ struct BrowserView: View {
     private var compactControls: some View {
         let tab = session.active
         return HStack(spacing: 4) {
-            iconButton("chevron.left", "Back", disabled: tab.page.backForwardList[-1] == nil) {
-                tab.move(-1)
+            if !tab.isOnStartPage {
+                iconButton("chevron.left", "Back", disabled: tab.page.backForwardList[-1] == nil) {
+                    tab.move(-1)
+                }
+                if !tab.isShowingHomepage(session.library.homepage) {
+                    iconButton("house", "Home", width: 28) {
+                        showTabs { session.goHome() }
+                    }
+                }
             }
             Button {
                 setToolbarExpanded(true)
@@ -430,10 +476,10 @@ struct BrowserView: View {
                     Image(systemName: tab.isOnStartPage ? "magnifyingglass" : "globe")
                         .font(.system(size: 11, weight: .semibold))
                         .foregroundStyle(.secondary)
-                    Text(tab.page.url?.host() ?? "Search or enter URL")
+                    Text(tab.siteName ?? "Search")
                         .font(.system(size: 13, weight: .semibold))
                         .lineLimit(1)
-                        .truncationMode(.middle)
+                        .truncationMode(.tail)
                 }
                 .frame(maxWidth: .infinity, minHeight: 32)
                 .contentShape(.rect)
@@ -604,38 +650,57 @@ struct BrowserView: View {
                 .help(isInsecure ? "Connection is not secure" : "")
                 .accessibilityLabel(isInsecure ? "Connection is not secure" : "")
                 .accessibilityHidden(!isInsecure)
-            TextField("Search or enter URL", text: $address)
-                .textFieldStyle(.plain)
-                .focused($editingTabID, equals: tab.id)
-                .accessibilityLabel("Address and search, \(tab.displayTitle)")
-                .accessibilityValue(tab.transition.awaitingPresentation ? "Loading" : address)
-                .task(id: requestedAddressFocus) {
-                    guard let request = requestedAddressFocus, request.tabID == tab.id else { return }
-                    // Let SwiftUI mount the selected tab's field before focusing it.
-                    if editingTabID != tab.id {
-                        await Task.yield()
-                        guard !Task.isCancelled, requestedAddressFocus == request else { return }
-                        editingTabID = tab.id
+            if editingTabID == tab.id || tab.isOnStartPage || requestedAddressFocus?.tabID == tab.id {
+                TextField(tab.isOnStartPage && session.tabSlots.count <= 1 && editingTabID != tab.id ? "Search" : "Search or enter URL", text: $address)
+                    .textFieldStyle(.plain)
+                    .focused($editingTabID, equals: tab.id)
+                    .accessibilityLabel("Address and search, \(tab.displayTitle)")
+                    .accessibilityValue(tab.transition.awaitingPresentation ? "Loading" : address)
+                    .task(id: requestedAddressFocus) {
+                        guard let request = requestedAddressFocus, request.tabID == tab.id else { return }
+                        // Let SwiftUI mount the selected tab's field before focusing it.
+                        if editingTabID != tab.id {
+                            await Task.yield()
+                            guard !Task.isCancelled, requestedAddressFocus == request else { return }
+                            editingTabID = tab.id
+                        }
+                        if request.selectAll {
+                            await Task.yield()
+                            guard !Task.isCancelled, requestedAddressFocus == request, editingTabID == tab.id else { return }
+                            NSApp.sendAction(#selector(NSText.selectAll(_:)), to: nil, from: nil)
+                        }
+                        requestedAddressFocus = nil
                     }
-                    if request.selectAll {
-                        await Task.yield()
-                        guard !Task.isCancelled, requestedAddressFocus == request, editingTabID == tab.id else { return }
-                        NSApp.sendAction(#selector(NSText.selectAll(_:)), to: nil, from: nil)
+                    .onSubmit {
+                        guard let url = BrowserSession.destination(for: address) else { return }
+                        tab.visit(url)
+                        collapseToolbar()
                     }
-                    requestedAddressFocus = nil
-                }
-                .onSubmit {
-                    guard let url = BrowserSession.destination(for: address) else { return }
-                    tab.visit(url)
-                    collapseToolbar()
-                }
-                .onExitCommand {
+                    .onExitCommand {
+                        address = tab.address
+                        collapseToolbar()
+                    }
+            } else {
+                Button {
                     address = tab.address
-                    collapseToolbar()
+                    requestedAddressFocus = AddressFocusRequest(tabID: tab.id, selectAll: true)
+                } label: {
+                    Text(tab.siteName ?? tab.displayTitle)
+                        .font(.system(size: 13, weight: .medium))
+                        .lineLimit(1)
+                        .truncationMode(.tail)
+                        .frame(maxWidth: .infinity, minHeight: 28, alignment: .leading)
+                        .contentShape(.rect)
                 }
-            iconButton(tab.page.isLoading ? "xmark" : "arrow.clockwise",
-                       tab.page.isLoading ? "Stop Loading" : "Reload", width: 24) {
-                tab.reloadOrStop()
+                .buttonStyle(.plain)
+                .help(tab.address)
+                .accessibilityLabel("Address and search, \(tab.displayTitle)")
+            }
+            if !tab.isOnStartPage {
+                iconButton(tab.page.isLoading ? "xmark" : "arrow.clockwise",
+                           tab.page.isLoading ? "Stop Loading" : "Reload", width: 24) {
+                    tab.reloadOrStop()
+                }
             }
         }
         .padding(.leading, 11)
@@ -1094,6 +1159,57 @@ struct BrowserView: View {
         }
     }
 
+    private func downloadToast(_ record: DownloadRecord) -> some View {
+        let toast = HStack(spacing: 8) {
+            switch record.status {
+            case .downloading:
+                ProgressView()
+                    .controlSize(.small)
+                Text("Downloading \(record.filename)…")
+                    .font(.system(size: 12, weight: .medium))
+                    .lineLimit(1)
+                    .frame(maxWidth: 220, alignment: .leading)
+            case .completed(let url):
+                Image(systemName: "arrow.down.circle.fill")
+                    .font(.system(size: 14, weight: .semibold))
+                    .foregroundStyle(.green)
+                Text(record.filename)
+                    .font(.system(size: 12, weight: .medium))
+                    .lineLimit(1)
+                    .frame(maxWidth: 190, alignment: .leading)
+                Button("Show") {
+                    session.downloader.revealInFinder(url)
+                }
+                .font(.system(size: 12, weight: .semibold))
+                .buttonStyle(.plain)
+                .foregroundStyle(Color.accentColor)
+            case .failed(let message):
+                Image(systemName: "exclamationmark.triangle.fill")
+                    .font(.system(size: 13, weight: .semibold))
+                    .foregroundStyle(.orange)
+                Text("Download failed: \(message)")
+                    .font(.system(size: 12, weight: .medium))
+                    .lineLimit(1)
+                    .frame(maxWidth: 220, alignment: .leading)
+            }
+            iconButton("xmark", "Dismiss", width: 20) {
+                session.downloader.dismiss()
+            }
+        }
+        .padding(.horizontal, 12)
+        .frame(height: 36)
+
+        return Group {
+            if reduceTransparency || contrast == .increased {
+                toast
+                    .background(Color(nsColor: .controlBackgroundColor), in: Capsule())
+                    .overlay { Capsule().strokeBorder(.primary.opacity(contrast == .increased ? 0.78 : 0.24)) }
+            } else {
+                toast.glassEffect(.regular.interactive(), in: .capsule)
+            }
+        }
+    }
+
     private func animateControls(_ action: () -> Void) {
         withAnimation(reduceMotion ? nil : .spring(duration: 0.28, bounce: 0.08), action)
     }
@@ -1103,12 +1219,20 @@ private struct DraggableFloatingToolbar<Expanded: View, Compact: View>: View {
     @Binding var anchor: CGPoint
     let isExpanded: Bool
     let isPinned: Bool
+    let isStartPageCompact: Bool
     let slotCount: Int
     let isSplitView: Bool
     let showingTabOverview: Bool
     let canBookmark: Bool
     let canUsePageTools: Bool
     let isReaderMode: Bool
+    let zoomPercent: Int
+    let adaptiveDarkMode: Bool
+    let shieldHost: String?
+    let shieldPaused: Bool
+    let shieldBlockedCount: Int
+    let shieldAdsBlocked: Int
+    let shieldTrackersBlocked: Int
     let reduceMotion: Bool
     let reduceTransparency: Bool
     let contrast: ColorSchemeContrast
@@ -1118,9 +1242,14 @@ private struct DraggableFloatingToolbar<Expanded: View, Compact: View>: View {
     let onNewTab: () -> Void
     let onSplitView: () -> Void
     let onExitSplitView: () -> Void
+    let onToggleSiteShield: () -> Void
     let onBookmark: () -> Void
     let onToggleReader: () -> Void
     let onFind: () -> Void
+    let onZoomIn: () -> Void
+    let onZoomOut: () -> Void
+    let onResetZoom: () -> Void
+    let onToggleAdaptiveDarkMode: () -> Void
     let onRecenter: () -> Void
     let onToggleExpansion: () -> Void
     @ViewBuilder let expandedContent: () -> Expanded
@@ -1135,7 +1264,12 @@ private struct DraggableFloatingToolbar<Expanded: View, Compact: View>: View {
 
     var body: some View {
         GeometryReader { viewport in
-            let layout = FloatingToolbarLayout(viewport: viewport.size, expanded: showsExpanded, slotCount: slotCount)
+            let layout = FloatingToolbarLayout(
+                viewport: viewport.size,
+                expanded: showsExpanded,
+                slotCount: slotCount,
+                isStartPage: isStartPageCompact
+            )
             let center = layout.center(for: anchor, translation: translation)
             surface {
                 HStack(spacing: 2) {
@@ -1215,6 +1349,39 @@ private struct DraggableFloatingToolbar<Expanded: View, Compact: View>: View {
             .gesture(drag.exclusively(before: TapGesture().onEnded { showingEllipsisMenu.toggle() }))
             .popover(isPresented: $showingEllipsisMenu, arrowEdge: .top) {
                 VStack(alignment: .leading, spacing: 2) {
+                    if canUsePageTools, shieldHost != nil {
+                        VStack(alignment: .leading, spacing: 4) {
+                            HStack(spacing: 6) {
+                                Image(systemName: shieldPaused ? "shield.slash" : "shield.lefthalf.filled")
+                                    .font(.system(size: 12, weight: .semibold))
+                                    .foregroundStyle(shieldPaused ? Color.secondary : Color.green)
+                                Text(shieldPaused ? "Shield Paused" : "Shield Active")
+                                    .font(.system(size: 12, weight: .semibold))
+                                Spacer()
+                                if !shieldPaused {
+                                    Text("\(shieldBlockedCount) blocked")
+                                        .font(.system(size: 11, weight: .medium))
+                                        .monospacedDigit()
+                                        .foregroundStyle(.secondary)
+                                }
+                            }
+                            if !shieldPaused && (shieldAdsBlocked > 0 || shieldTrackersBlocked > 0) {
+                                Text("\(shieldAdsBlocked) ads · \(shieldTrackersBlocked) trackers")
+                                    .font(.system(size: 10.5))
+                                    .foregroundStyle(.secondary)
+                            }
+                            Button(shieldPaused ? "Remove Website from Whitelist" : "Add Website to Whitelist") {
+                                showingEllipsisMenu = false
+                                onToggleSiteShield()
+                            }
+                            .buttonStyle(.bordered)
+                            .controlSize(.small)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                        }
+                        .padding(.horizontal, 10)
+                        .padding(.vertical, 6)
+                        Divider().padding(.vertical, 3)
+                    }
                     menuRow("Bookmark", systemImage: "bookmark", shortcut: "⌘D", disabled: !canBookmark) {
                         showingEllipsisMenu = false
                         onBookmark()
@@ -1226,9 +1393,53 @@ private struct DraggableFloatingToolbar<Expanded: View, Compact: View>: View {
                         showingEllipsisMenu = false
                         onToggleReader()
                     }
-                    menuRow("Find", systemImage: "magnifyingglass", shortcut: "⌘F", disabled: !canUsePageTools) {
+                    menuRow("Find on Page…", systemImage: "doc.text.magnifyingglass", shortcut: "⌘F", disabled: !canUsePageTools) {
                         showingEllipsisMenu = false
                         onFind()
+                    }
+                    if canUsePageTools {
+                        HStack(spacing: 8) {
+                            Image(systemName: "plus.magnifyingglass")
+                                .font(.system(size: 12, weight: .medium))
+                                .frame(width: 16)
+                            Text("Zoom")
+                                .font(.system(size: 13))
+                            Spacer(minLength: 8)
+                            HStack(spacing: 4) {
+                                Button(action: onZoomOut) {
+                                    Image(systemName: "minus")
+                                        .font(.system(size: 10, weight: .bold))
+                                        .frame(width: 20, height: 20)
+                                        .background(.primary.opacity(0.08), in: Circle())
+                                }
+                                .buttonStyle(.plain)
+                                .disabled(zoomPercent <= 50)
+
+                                Button(action: onResetZoom) {
+                                    Text("\(zoomPercent)%")
+                                        .font(.system(size: 11, weight: .semibold))
+                                        .monospacedDigit()
+                                        .frame(minWidth: 36)
+                                }
+                                .buttonStyle(.plain)
+
+                                Button(action: onZoomIn) {
+                                    Image(systemName: "plus")
+                                        .font(.system(size: 10, weight: .bold))
+                                        .frame(width: 20, height: 20)
+                                        .background(.primary.opacity(0.08), in: Circle())
+                                }
+                                .buttonStyle(.plain)
+                                .disabled(zoomPercent >= 200)
+                            }
+                        }
+                        .padding(.horizontal, 10)
+                        .padding(.vertical, 5)
+                    }
+                    menuRow("Adaptive Dark Mode",
+                            systemImage: "circle.lefthalf.filled",
+                            shortcut: adaptiveDarkMode ? "On" : "Off") {
+                        onToggleAdaptiveDarkMode()
                     }
                     menuRow(isSplitView ? "Exit Split View" : "Split View",
                             systemImage: "rectangle.split.2x1") {

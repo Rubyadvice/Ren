@@ -21,6 +21,10 @@ struct IOSBrowserView: View {
     @State private var tabSwitcher: IOSTabSwitcherState?
     @State private var showingTabGrid = false
     @State private var showingSettings = false
+    @State private var showingFindBar = false
+    @State private var findQuery = ""
+    @State private var findCurrent = 0
+    @State private var findTotal = 0
     @State private var viewportSize: CGSize = .zero
     @State private var tabsButtonFrame: CGRect = .zero
     @State private var minimizingFlight: MinimizingTabFlight?
@@ -28,6 +32,8 @@ struct IOSBrowserView: View {
     @State private var tabGridHapticTick = 0
     @State private var closeTabHapticTick = 0
     @FocusState private var editingAddress: Bool
+    @FocusState private var findFocused: Bool
+    @Environment(\.colorScheme) private var colorScheme
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
     @Environment(\.colorSchemeContrast) private var contrast
@@ -51,7 +57,7 @@ struct IOSBrowserView: View {
 
     var body: some View {
         let tab = session.active
-        let content = pageContent(for: tab)
+        let base = pageContent(for: tab)
             .id(tab.id)
             .overlay {
                 if tab.page.fullscreenState == .notInFullscreen {
@@ -72,8 +78,25 @@ struct IOSBrowserView: View {
                     .transition(.opacity.combined(with: .scale(scale: reduceMotion ? 1 : 0.96)))
                 }
             }
+            .overlay(alignment: .top) {
+                VStack(spacing: 8) {
+                    if showingFindBar && !tab.isOnStartPage && tab.page.fullscreenState == .notInFullscreen {
+                        iosFindBar(for: tab)
+                            .transition(.opacity.combined(with: .move(edge: .top)))
+                    }
+                    if let download = session.downloader.latest, tab.page.fullscreenState == .notInFullscreen {
+                        downloadToast(download)
+                            .transition(.opacity.combined(with: .move(edge: .top)))
+                    }
+                }
+                .padding(.top, 12)
+                .padding(.horizontal, 16)
+            }
+
+        let interactive = base
             .coordinateSpace(name: "browserViewport")
             .onGeometryChange(for: CGSize.self, of: \.size) { viewportSize = $0 }
+            .animation(reduceMotion ? nil : .spring(duration: 0.28, bounce: 0.08), value: session.downloader.latest)
             .sensoryFeedback(.selection, trigger: clampedSwitcherIndex) { previous, current in
                 previous != nil && current != nil && previous != current
             }
@@ -83,16 +106,28 @@ struct IOSBrowserView: View {
                 current > previous
             }
 
-        return content
-            .onAppear { session.openInitialPage() }
+        let observed = interactive
+            .onAppear {
+                session.openInitialPage()
+                session.updateAdaptiveDarkMode(systemIsDark: colorScheme == .dark)
+            }
+            .onChange(of: colorScheme) { session.updateAdaptiveDarkMode(systemIsDark: colorScheme == .dark) }
+            .onChange(of: session.library.appearance) { session.updateAdaptiveDarkMode(systemIsDark: colorScheme == .dark) }
+            .onChange(of: session.library.adaptiveDarkModeEnabled) { session.updateAdaptiveDarkMode(systemIsDark: colorScheme == .dark) }
             .onChange(of: session.library.crispType) { session.updateCrispType() }
             .onChange(of: session.library.scrollBoostEnabled) { session.updatePerformanceSettings() }
             .onChange(of: session.library.trackerBlockingEnabled) { session.updatePerformanceSettings() }
             .onChange(of: session.library.popupBlockingEnabled) { session.updatePerformanceSettings() }
+            .onChange(of: session.library.autoDismissBannersEnabled) { session.updatePerformanceSettings() }
+            .onChange(of: session.library.shadowShieldEnabled) { session.updatePerformanceSettings() }
             .onChange(of: session.library.globalPrivacyControlEnabled) { session.updatePerformanceSettings() }
+            .onChange(of: ShieldEngine.shared.ruleGeneration) { session.syncShieldRules() }
+
+        return observed
             .onChange(of: tab.id) {
                 address = tab.address
                 editingAddress = false
+                if showingFindBar { closeIOSFindBar(for: tab) }
                 if toolbarHidden { animateControls { toolbarHidden = false } }
             }
             .onChange(of: tab.address, initial: true) {
@@ -236,6 +271,7 @@ struct IOSBrowserView: View {
             IOSDraggableToolbar(
                 dockAtTop: toolbarAtTop && !editingAddress,
                 isExpanded: toolbarVisibleExpanded,
+                useCompactWidth: !toolbarVisibleExpanded || (tab.isOnStartPage && !editingAddress),
                 isHidden: toolbarHidden && !editingAddress && !tabStripPinned,
                 canSwipeTabs: !editingAddress && session.tabs.count > 1,
                 canDragVertically: !editingAddress,
@@ -328,7 +364,7 @@ struct IOSBrowserView: View {
         let iconColor: Color = isInsecure ? .orange : .secondary
 
         return HStack(spacing: 4) {
-            if !editingAddress {
+            if !editingAddress && !tab.isOnStartPage {
                 iconButton("chevron.left", "Back", disabled: tab.page.backForwardList[-1] == nil) {
                     tab.move(-1)
                 }
@@ -346,19 +382,35 @@ struct IOSBrowserView: View {
                     .accessibilityLabel(isInsecure ? "Connection is not secure" : "")
                     .accessibilityHidden(!isInsecure)
 
-                TextField("Search or enter URL", text: $address)
-                    .font(.system(size: 15))
-                    .textInputAutocapitalization(.never)
-                    .autocorrectionDisabled()
-                    .keyboardType(.webSearch)
-                    .submitLabel(.go)
-                    .focused($editingAddress)
-                    .accessibilityLabel("Address and search, \(tab.displayTitle)")
-                    .onSubmit {
-                        guard let url = BrowserSession.destination(for: address) else { return }
-                        editingAddress = false
-                        tab.visit(url)
+                if editingAddress || tab.isOnStartPage {
+                    TextField(tab.isOnStartPage && !editingAddress ? "Search" : "Search or enter URL", text: $address)
+                        .font(.system(size: 15))
+                        .textInputAutocapitalization(.never)
+                        .autocorrectionDisabled()
+                        .keyboardType(.webSearch)
+                        .submitLabel(.go)
+                        .focused($editingAddress)
+                        .accessibilityLabel("Address and search, \(tab.displayTitle)")
+                        .onSubmit {
+                            guard let url = BrowserSession.destination(for: address) else { return }
+                            editingAddress = false
+                            tab.visit(url)
+                        }
+                } else {
+                    Button {
+                        address = tab.address
+                        editingAddress = true
+                    } label: {
+                        Text(tab.siteName ?? tab.displayTitle)
+                            .font(.system(size: 15, weight: .medium))
+                            .lineLimit(1)
+                            .truncationMode(.tail)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .contentShape(.rect)
                     }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel("Address and search, \(tab.displayTitle)")
+                }
 
                 if editingAddress {
                     if !address.isEmpty {
@@ -376,7 +428,7 @@ struct IOSBrowserView: View {
                         address = tab.address
                     }
                     .font(.system(size: 14, weight: .medium))
-                } else {
+                } else if !tab.isOnStartPage {
                     iconButton(tab.page.isLoading ? "xmark" : "arrow.clockwise",
                                tab.page.isLoading ? "Stop Loading" : "Reload", width: 28) {
                         tab.reloadOrStop()
@@ -393,27 +445,29 @@ struct IOSBrowserView: View {
             }
 
             if !editingAddress {
-                Button {
-                    session.active.captureThumbnail()
-                    showingTabGrid = true
-                } label: {
-                    Text("\(session.tabs.count)")
-                        .font(.system(size: 12, weight: .bold))
-                        .monospacedDigit()
-                        .frame(minWidth: 22, minHeight: 22)
-                        .padding(.horizontal, 4)
-                        .overlay {
-                            RoundedRectangle(cornerRadius: 6)
-                                .strokeBorder(.primary.opacity(0.65), lineWidth: 1.5)
-                        }
-                        .frame(width: 34, height: 34)
-                        .contentShape(.rect)
+                if !tab.isOnStartPage || session.tabs.count > 1 {
+                    Button {
+                        session.active.captureThumbnail()
+                        showingTabGrid = true
+                    } label: {
+                        Text("\(session.tabs.count)")
+                            .font(.system(size: 12, weight: .bold))
+                            .monospacedDigit()
+                            .frame(minWidth: 22, minHeight: 22)
+                            .padding(.horizontal, 4)
+                            .overlay {
+                                RoundedRectangle(cornerRadius: 6)
+                                    .strokeBorder(.primary.opacity(0.65), lineWidth: 1.5)
+                            }
+                            .frame(width: 34, height: 34)
+                            .contentShape(.rect)
+                    }
+                    .buttonStyle(.plain)
+                    .onGeometryChange(for: CGRect.self, of: { $0.frame(in: .named("browserViewport")) }) { frame in
+                        if !frame.isEmpty { tabsButtonFrame = frame }
+                    }
+                    .accessibilityLabel("\(session.tabs.count) open tabs")
                 }
-                .buttonStyle(.plain)
-                .onGeometryChange(for: CGRect.self, of: { $0.frame(in: .named("browserViewport")) }) { frame in
-                    if !frame.isEmpty { tabsButtonFrame = frame }
-                }
-                .accessibilityLabel("\(session.tabs.count) open tabs")
 
                 iconButton("plus", "New Tab", width: 30, action: openNewTab)
 
@@ -425,8 +479,18 @@ struct IOSBrowserView: View {
 
     private func compactControls(for tab: BrowserTab) -> some View {
         HStack(spacing: 4) {
-            iconButton("chevron.left", "Back", disabled: tab.page.backForwardList[-1] == nil) {
-                tab.move(-1)
+            if !tab.isOnStartPage {
+                iconButton("chevron.left", "Back", disabled: tab.page.backForwardList[-1] == nil) {
+                    tab.move(-1)
+                }
+                if !tab.isShowingHomepage(session.library.homepage) {
+                    iconButton("house", "Home", width: 28) {
+                        animateControls {
+                            session.goHome()
+                            toolbarExpanded = true
+                        }
+                    }
+                }
             }
             Button {
                 animateControls { toolbarExpanded = true }
@@ -435,10 +499,10 @@ struct IOSBrowserView: View {
                     Image(systemName: tab.isOnStartPage ? "magnifyingglass" : "globe")
                         .font(.system(size: 11, weight: .semibold))
                         .foregroundStyle(.secondary)
-                    Text(tab.page.url?.host() ?? "Search or enter URL")
+                    Text(tab.siteName ?? "Search")
                         .font(.system(size: 13, weight: .semibold))
                         .lineLimit(1)
-                        .truncationMode(.middle)
+                        .truncationMode(.tail)
                 }
                 .frame(maxWidth: .infinity, minHeight: 34)
                 .contentShape(.rect)
@@ -510,7 +574,22 @@ struct IOSBrowserView: View {
 
             if !tab.isOnStartPage {
                 Divider()
-                Menu("Zoom (\(tab.zoomPercent)%)", systemImage: "textformat.size") {
+                if let host = tab.page.url?.host() {
+                    let paused = ShieldEngine.shared.isPaused(host: host)
+                    Button(
+                        paused
+                            ? "Remove Website from Whitelist"
+                            : "Add Website to Whitelist",
+                        systemImage: paused ? "shield.slash" : "shield.lefthalf.filled"
+                    ) {
+                        Task { @MainActor in
+                            await ShieldEngine.shared.togglePauseAndApply(for: host)
+                            session.syncShieldRules()
+                            tab.reloadOrStop()
+                        }
+                    }
+                }
+                Menu("Zoom (\(tab.zoomPercent)%)", systemImage: "plus.magnifyingglass") {
                     Button("Zoom In", systemImage: "plus.magnifyingglass") {
                         tab.setZoom(tab.zoomPercent + 10)
                     }
@@ -524,6 +603,18 @@ struct IOSBrowserView: View {
                     }
                     .disabled(tab.zoomPercent == 100)
                 }
+                Button("Find on Page…", systemImage: "doc.text.magnifyingglass") {
+                    openIOSFindBar()
+                }
+            }
+
+            Button {
+                session.library.adaptiveDarkModeEnabled.toggle()
+            } label: {
+                Label(
+                    "Adaptive Dark Mode: \(session.library.adaptiveDarkModeEnabled ? "On" : "Off")",
+                    systemImage: "circle.lefthalf.filled"
+                )
             }
 
             Divider()
@@ -630,11 +721,152 @@ struct IOSBrowserView: View {
     private func animateControls(_ action: () -> Void) {
         withAnimation(reduceMotion ? nil : .spring(duration: 0.34, bounce: 0.12), action)
     }
+
+    private func openIOSFindBar() {
+        guard !session.active.isOnStartPage else { return }
+        editingAddress = false
+        animateControls { showingFindBar = true }
+        Task { @MainActor in
+            await Task.yield()
+            findFocused = true
+        }
+    }
+
+    private func closeIOSFindBar(for tab: BrowserTab) {
+        tab.clearFind()
+        findFocused = false
+        findQuery = ""
+        findCurrent = 0
+        findTotal = 0
+        animateControls { showingFindBar = false }
+    }
+
+    private func stepIOSFind(in tab: BrowserTab, forward: Bool) {
+        guard !findQuery.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return }
+        Task { @MainActor in
+            let result = await tab.stepFind(forward: forward)
+            findCurrent = result.current
+            findTotal = result.total
+        }
+    }
+
+    private func iosFindBar(for tab: BrowserTab) -> some View {
+        let bar = HStack(spacing: 6) {
+            Image(systemName: "magnifyingglass")
+                .font(.system(size: 13, weight: .semibold))
+                .foregroundStyle(.secondary)
+            TextField("Find on page", text: $findQuery)
+                .font(.system(size: 15))
+                .textInputAutocapitalization(.never)
+                .autocorrectionDisabled()
+                .submitLabel(.search)
+                .focused($findFocused)
+                .onSubmit { stepIOSFind(in: tab, forward: true) }
+                .task(id: findQuery) {
+                    let trimmed = findQuery.trimmingCharacters(in: .whitespacesAndNewlines)
+                    if trimmed.isEmpty {
+                        tab.clearFind()
+                        findCurrent = 0
+                        findTotal = 0
+                        return
+                    }
+                    try? await Task.sleep(for: .milliseconds(70))
+                    guard !Task.isCancelled else { return }
+                    let result = await tab.findInPage(trimmed)
+                    guard !Task.isCancelled else { return }
+                    findCurrent = result.current
+                    findTotal = result.total
+                }
+
+            if !findQuery.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                Text(findTotal > 0 ? "\(findCurrent)/\(findTotal)" : "0")
+                    .font(.system(size: 12, weight: .medium))
+                    .monospacedDigit()
+                    .foregroundStyle(.secondary)
+                    .fixedSize()
+            }
+
+            iconButton("chevron.up", "Previous Match", disabled: findTotal == 0, width: 26) {
+                stepIOSFind(in: tab, forward: false)
+            }
+            iconButton("chevron.down", "Next Match", disabled: findTotal == 0, width: 26) {
+                stepIOSFind(in: tab, forward: true)
+            }
+            iconButton("xmark", "Close Find", width: 26) {
+                closeIOSFindBar(for: tab)
+            }
+        }
+        .padding(.horizontal, 12)
+        .frame(height: 44)
+
+        return Group {
+            if reduceTransparency || contrast == .increased {
+                bar
+                    .background(Color(uiColor: .secondarySystemBackground), in: Capsule())
+                    .overlay { Capsule().strokeBorder(.primary.opacity(contrast == .increased ? 0.78 : 0.24)) }
+            } else {
+                bar.glassEffect(.regular.interactive(), in: .capsule)
+            }
+        }
+    }
+
+    private func downloadToast(_ record: DownloadRecord) -> some View {
+        let toast = HStack(spacing: 8) {
+            switch record.status {
+            case .downloading:
+                ProgressView()
+                Text("Downloading \(record.filename)…")
+                    .font(.system(size: 13, weight: .medium))
+                    .lineLimit(1)
+            case .completed(let url):
+                Image(systemName: "arrow.down.circle.fill")
+                    .font(.system(size: 15, weight: .semibold))
+                    .foregroundStyle(.green)
+                Text(record.filename)
+                    .font(.system(size: 13, weight: .medium))
+                    .lineLimit(1)
+                ShareLink(item: url) {
+                    Text("Save")
+                        .font(.system(size: 13, weight: .semibold))
+                        .foregroundStyle(Color.accentColor)
+                }
+            case .failed(let message):
+                Image(systemName: "exclamationmark.triangle.fill")
+                    .font(.system(size: 14, weight: .semibold))
+                    .foregroundStyle(.orange)
+                Text("Download failed: \(message)")
+                    .font(.system(size: 13, weight: .medium))
+                    .lineLimit(1)
+            }
+            Button {
+                session.downloader.dismiss()
+            } label: {
+                Image(systemName: "xmark")
+                    .font(.system(size: 11, weight: .semibold))
+                    .foregroundStyle(.secondary)
+                    .frame(width: 24, height: 24)
+            }
+            .buttonStyle(.plain)
+        }
+        .padding(.horizontal, 14)
+        .frame(height: 40)
+
+        return Group {
+            if reduceTransparency || contrast == .increased {
+                toast
+                    .background(Color(uiColor: .secondarySystemBackground), in: Capsule())
+                    .overlay { Capsule().strokeBorder(.primary.opacity(contrast == .increased ? 0.78 : 0.24)) }
+            } else {
+                toast.glassEffect(.regular.interactive(), in: .capsule)
+            }
+        }
+    }
 }
 
 private struct IOSDraggableToolbar<Content: View>: View {
     let dockAtTop: Bool
     let isExpanded: Bool
+    let useCompactWidth: Bool
     let isHidden: Bool
     let canSwipeTabs: Bool
     let canDragVertically: Bool
@@ -689,7 +921,7 @@ private struct IOSDraggableToolbar<Content: View>: View {
                     .allowsHitTesting(gestureMode == .undecided && !longPressTriggered)
                     .clipped()
             }
-            .frame(maxWidth: isExpanded ? 540 : 250)
+            .frame(maxWidth: useCompactWidth ? 250 : 540)
             .contentShape(Capsule())
             .highPriorityGesture(drag)
             .highPriorityGesture(longPress)
@@ -702,6 +934,7 @@ private struct IOSDraggableToolbar<Content: View>: View {
             .allowsHitTesting(!isHidden)
             if dockAtTop { Spacer(minLength: 0) }
         }
+        .animation(reduceMotion ? nil : .spring(duration: 0.36, bounce: 0.14), value: useCompactWidth)
         .animation(reduceMotion ? nil : .spring(duration: 0.36, bounce: 0.14), value: isExpanded)
         .animation(reduceMotion ? nil : .spring(duration: 0.32, bounce: 0.08), value: isHidden)
         .animation(reduceMotion ? nil : .spring(duration: 0.34, bounce: 0.12), value: dockAtTop)

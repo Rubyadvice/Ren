@@ -35,11 +35,27 @@ enum AppearanceMode: String, CaseIterable, Codable, Sendable {
     #endif
 }
 
-struct Bookmark: Codable, Identifiable, Sendable {
-    let title: String
+struct BookmarkFolderNode: Identifiable, Equatable {
+    let fullPath: String
+    let name: String
+    let bookmarks: [Bookmark]
+    let children: [BookmarkFolderNode]
+
+    var id: String { fullPath }
+}
+
+struct Bookmark: Codable, Identifiable, Equatable, Sendable {
+    var title: String
     let url: URL
+    var folder: String?
 
     var id: String { url.absoluteString }
+
+    init(title: String, url: URL, folder: String? = nil) {
+        self.title = title
+        self.url = url
+        self.folder = folder
+    }
 }
 
 @MainActor
@@ -47,6 +63,8 @@ struct Bookmark: Codable, Identifiable, Sendable {
 final class BrowserLibrary {
     private(set) var homepage: URL?
     private(set) var bookmarks: [Bookmark] = []
+    private(set) var bookmarkFolders: [String] = []
+    private(set) var collapsedFolders: Set<String> = []
     var bookmarkError: String?
     var crispType: CrispType {
         didSet { defaults.set(try? JSONEncoder().encode(crispType), forKey: "crispType") }
@@ -60,6 +78,12 @@ final class BrowserLibrary {
     var popupBlockingEnabled: Bool {
         didSet { defaults.set(popupBlockingEnabled, forKey: "popupBlockingEnabled") }
     }
+    var autoDismissBannersEnabled: Bool {
+        didSet { defaults.set(autoDismissBannersEnabled, forKey: "autoDismissBannersEnabled") }
+    }
+    var shadowShieldEnabled: Bool {
+        didSet { defaults.set(shadowShieldEnabled, forKey: "shadowShieldEnabled") }
+    }
     var globalPrivacyControlEnabled: Bool {
         didSet { defaults.set(globalPrivacyControlEnabled, forKey: "globalPrivacyControlEnabled") }
     }
@@ -70,6 +94,15 @@ final class BrowserLibrary {
             NSApp?.appearance = appearance.nsAppearance
             #endif
         }
+    }
+    var weatherSkyBackgroundEnabled: Bool {
+        didSet { defaults.set(weatherSkyBackgroundEnabled, forKey: "weatherSkyBackgroundEnabled") }
+    }
+    var adaptiveDarkModeEnabled: Bool {
+        didSet { defaults.set(adaptiveDarkModeEnabled, forKey: "adaptiveDarkModeEnabled") }
+    }
+    var weatherSkyScene: WeatherSkyScene {
+        didSet { defaults.set(weatherSkyScene.rawValue, forKey: "weatherSkyScene") }
     }
     #if os(macOS)
     var tabSwipe: TabSwipeSettings {
@@ -103,9 +136,14 @@ final class BrowserLibrary {
         scrollBoostEnabled = defaults.object(forKey: "scrollBoostEnabled") as? Bool ?? true
         trackerBlockingEnabled = defaults.object(forKey: "trackerBlockingEnabled") as? Bool ?? true
         popupBlockingEnabled = defaults.object(forKey: "popupBlockingEnabled") as? Bool ?? true
+        autoDismissBannersEnabled = defaults.object(forKey: "autoDismissBannersEnabled") as? Bool ?? true
+        shadowShieldEnabled = defaults.object(forKey: "shadowShieldEnabled") as? Bool ?? true
         globalPrivacyControlEnabled = defaults.object(forKey: "globalPrivacyControlEnabled") as? Bool ?? true
         let initialAppearance = defaults.string(forKey: "appearance").flatMap(AppearanceMode.init(rawValue:)) ?? .system
         appearance = initialAppearance
+        weatherSkyBackgroundEnabled = defaults.object(forKey: "weatherSkyBackgroundEnabled") as? Bool ?? false
+        adaptiveDarkModeEnabled = defaults.object(forKey: "adaptiveDarkModeEnabled") as? Bool ?? true
+        weatherSkyScene = defaults.string(forKey: "weatherSkyScene").flatMap(WeatherSkyScene.init(rawValue:)) ?? .clear
         #if canImport(AppKit)
         NSApp?.appearance = initialAppearance.nsAppearance
         #endif
@@ -136,6 +174,14 @@ final class BrowserLibrary {
             couldReadBookmarks = false
             bookmarkError = "Couldn’t read saved bookmarks. \(error.localizedDescription)"
         }
+        var storedFolders = defaults.stringArray(forKey: "bookmarkFolders") ?? []
+        for bookmark in bookmarks {
+            if let folder = bookmark.folder, !folder.isEmpty, !storedFolders.contains(folder) {
+                storedFolders.append(folder)
+            }
+        }
+        bookmarkFolders = storedFolders
+        collapsedFolders = Set(defaults.stringArray(forKey: "collapsedBookmarkFolders") ?? [])
     }
 
     func saveHomepage(_ value: String) throws {
@@ -198,6 +244,173 @@ final class BrowserLibrary {
         }
     }
 
+    func bookmarks(in folder: String?) -> [Bookmark] {
+        bookmarks.filter { $0.folder == folder }
+    }
+
+    /// Builds a nested folder tree from `" / "`-delimited folder paths, keeping only branches with bookmarks.
+    var folderTree: [BookmarkFolderNode] {
+        var orderedPaths: [String] = []
+        var seen = Set<String>()
+
+        func registerPathAndAncestors(_ fullPath: String) {
+            let parts = fullPath
+                .components(separatedBy: " / ")
+                .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+                .filter { !$0.isEmpty }
+            guard !parts.isEmpty else { return }
+            var current = ""
+            for part in parts {
+                current = current.isEmpty ? part : "\(current) / \(part)"
+                if seen.insert(current).inserted {
+                    orderedPaths.append(current)
+                }
+            }
+        }
+
+        for folder in bookmarkFolders {
+            registerPathAndAncestors(folder)
+        }
+        for bookmark in bookmarks {
+            if let folder = bookmark.folder {
+                registerPathAndAncestors(folder)
+            }
+        }
+
+        var directBookmarks: [String: [Bookmark]] = [:]
+        for bookmark in bookmarks {
+            if let folder = bookmark.folder, !folder.isEmpty {
+                directBookmarks[folder, default: []].append(bookmark)
+            }
+        }
+
+        var childrenByParent: [String: [String]] = [:]
+        var roots: [String] = []
+        for path in orderedPaths {
+            if let range = path.range(of: " / ", options: .backwards) {
+                let parent = String(path[..<range.lowerBound])
+                childrenByParent[parent, default: []].append(path)
+            } else {
+                roots.append(path)
+            }
+        }
+
+        func buildNode(for path: String) -> BookmarkFolderNode? {
+            let name = path.components(separatedBy: " / ").last ?? path
+            let items = directBookmarks[path] ?? []
+            let kids = (childrenByParent[path] ?? []).compactMap { buildNode(for: $0) }
+            guard !items.isEmpty || !kids.isEmpty else { return nil }
+            return BookmarkFolderNode(fullPath: path, name: name, bookmarks: items, children: kids)
+        }
+
+        return roots.compactMap { buildNode(for: $0) }
+    }
+
+    func renameBookmark(_ bookmark: Bookmark, to newTitle: String) {
+        let trimmed = newTitle.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty,
+              let index = bookmarks.firstIndex(where: { $0.id == bookmark.id }) else { return }
+        var updated = bookmarks
+        updated[index].title = trimmed
+        do {
+            try save(updated)
+        } catch {
+            bookmarkError = error.localizedDescription
+        }
+    }
+
+    func assignBookmark(_ bookmark: Bookmark, toFolder folder: String?) {
+        guard let index = bookmarks.firstIndex(where: { $0.id == bookmark.id }) else { return }
+        let normalized = folder?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let targetFolder = (normalized?.isEmpty == false) ? normalized : nil
+        if let targetFolder, !bookmarkFolders.contains(targetFolder) {
+            bookmarkFolders.append(targetFolder)
+            defaults.set(bookmarkFolders, forKey: "bookmarkFolders")
+        }
+        var updated = bookmarks
+        updated[index].folder = targetFolder
+        do {
+            try save(updated)
+        } catch {
+            bookmarkError = error.localizedDescription
+        }
+    }
+
+    func moveBookmarks(in folder: String?, fromOffsets source: IndexSet, toOffset destination: Int) {
+        var section = bookmarks(in: folder)
+        section.move(fromOffsets: source, toOffset: destination)
+        var sectionIterator = section.makeIterator()
+        let updated = bookmarks.map { item -> Bookmark in
+            item.folder == folder ? (sectionIterator.next() ?? item) : item
+        }
+        do {
+            try save(updated)
+        } catch {
+            bookmarkError = error.localizedDescription
+        }
+    }
+
+    @discardableResult
+    func createFolder(named rawName: String) -> String? {
+        let name = rawName.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !name.isEmpty else { return nil }
+        if !bookmarkFolders.contains(where: { $0.caseInsensitiveCompare(name) == .orderedSame }) {
+            bookmarkFolders.append(name)
+            defaults.set(bookmarkFolders, forKey: "bookmarkFolders")
+        }
+        return bookmarkFolders.first { $0.caseInsensitiveCompare(name) == .orderedSame } ?? name
+    }
+
+    func renameFolder(from oldName: String, to rawNewName: String) {
+        let newName = rawNewName.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !newName.isEmpty, oldName != newName,
+              let index = bookmarkFolders.firstIndex(of: oldName),
+              !bookmarkFolders.contains(where: { $0.caseInsensitiveCompare(newName) == .orderedSame && $0 != oldName }) else {
+            return
+        }
+        bookmarkFolders[index] = newName
+        defaults.set(bookmarkFolders, forKey: "bookmarkFolders")
+        let updated = bookmarks.map { item -> Bookmark in
+            var copy = item
+            if copy.folder == oldName { copy.folder = newName }
+            return copy
+        }
+        do {
+            try save(updated)
+        } catch {
+            bookmarkError = error.localizedDescription
+        }
+    }
+
+    func deleteFolder(_ name: String) {
+        bookmarkFolders.removeAll { $0 == name }
+        defaults.set(bookmarkFolders, forKey: "bookmarkFolders")
+        let updated = bookmarks.map { item -> Bookmark in
+            var copy = item
+            if copy.folder == name { copy.folder = nil }
+            return copy
+        }
+        do {
+            try save(updated)
+        } catch {
+            bookmarkError = error.localizedDescription
+        }
+    }
+
+    func moveFolders(fromOffsets source: IndexSet, toOffset destination: Int) {
+        bookmarkFolders.move(fromOffsets: source, toOffset: destination)
+        defaults.set(bookmarkFolders, forKey: "bookmarkFolders")
+    }
+
+    func toggleFolderCollapsed(_ folder: String) {
+        if collapsedFolders.contains(folder) {
+            collapsedFolders.remove(folder)
+        } else {
+            collapsedFolders.insert(folder)
+        }
+        defaults.set(Array(collapsedFolders), forKey: "collapsedBookmarkFolders")
+    }
+
     func importBookmarks(from url: URL) async throws -> Int {
         let incoming = try await Task.detached(priority: .userInitiated) {
             try BookmarkHTML.read(from: url)
@@ -205,11 +418,63 @@ final class BrowserLibrary {
         return try add(incoming)
     }
 
+    #if os(macOS)
+    func importFromSafari() async throws -> Int {
+        let incoming = try await Task.detached(priority: .userInitiated) {
+            try BookmarkHTML.readSafariLocalBookmarks()
+        }.value
+        return try add(incoming)
+    }
+
+    func importFromChrome() async throws -> Int {
+        let incoming = try await Task.detached(priority: .userInitiated) {
+            try BookmarkHTML.readChromeLocalBookmarks()
+        }.value
+        return try add(incoming)
+    }
+    #endif
+
     private func add(_ incoming: [Bookmark]) throws -> Int {
-        var known = Set(bookmarks.map { Self.bookmarkKey($0.url) })
-        let new = incoming.filter { known.insert(Self.bookmarkKey($0.url)).inserted }
-        if !new.isEmpty { try save(bookmarks + new) }
-        return new.count
+        var updated = bookmarks
+        var indexByKey: [String: Int] = [:]
+        for (idx, item) in updated.enumerated() {
+            indexByKey[Self.bookmarkKey(item.url)] = idx
+        }
+
+        var foldersChanged = false
+        var updatedFolders = bookmarkFolders
+        func registerFolder(_ name: String?) {
+            guard let name, !name.isEmpty, !updatedFolders.contains(name) else { return }
+            updatedFolders.append(name)
+            foldersChanged = true
+        }
+
+        var addedCount = 0
+        var updatedExistingFolders = false
+        for item in incoming {
+            let key = Self.bookmarkKey(item.url)
+            registerFolder(item.folder)
+            if let existingIndex = indexByKey[key] {
+                // If an existing ungrouped bookmark is re-imported with a folder, organize it into that folder.
+                if updated[existingIndex].folder == nil, let folder = item.folder {
+                    updated[existingIndex].folder = folder
+                    updatedExistingFolders = true
+                }
+            } else {
+                indexByKey[key] = updated.count
+                updated.append(item)
+                addedCount += 1
+            }
+        }
+
+        if foldersChanged {
+            bookmarkFolders = updatedFolders
+            defaults.set(bookmarkFolders, forKey: "bookmarkFolders")
+        }
+        if addedCount > 0 || updatedExistingFolders {
+            try save(updated)
+        }
+        return addedCount
     }
 
     private func save(_ updated: [Bookmark]) throws {
@@ -253,13 +518,21 @@ enum LibraryError: LocalizedError {
     case unreadableBookmarks
     case invalidBookmarkFile
     case bookmarkFileTooLarge
+    case safariNotFound
+    case safariPermissionDenied
+    case chromeNotFound
+    case noBookmarksFound(browser: String)
 
     var errorDescription: String? {
         switch self {
         case .invalidHomepage: "Enter a valid website address, such as https://example.com."
         case .unreadableBookmarks: "Your bookmark file couldn’t be read. It has been kept as-is."
-        case .invalidBookmarkFile: "This file contains no website bookmarks. Export your bookmarks as HTML and try again."
+        case .invalidBookmarkFile: "This file contains no website bookmarks. Export your bookmarks as HTML, plist, or JSON and try again."
         case .bookmarkFileTooLarge: "The bookmarks file exceeds the 10 MB import limit."
+        case .safariNotFound: "Safari bookmarks weren’t found on this Mac."
+        case .safariPermissionDenied: "macOS blocked direct access to Safari’s bookmarks. Grant Ren Full Disk Access in System Settings, or export from Safari (File → Export → Bookmarks) and use Import from File…."
+        case .chromeNotFound: "Google Chrome bookmarks weren’t found on this Mac."
+        case .noBookmarksFound(let browser): "No website bookmarks were found in \(browser)."
         }
     }
 }

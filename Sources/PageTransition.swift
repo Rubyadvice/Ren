@@ -17,6 +17,7 @@ final class PageTransition: WebPage.NavigationDeciding {
     weak var page: WebPage?
     var onOpenNewTab: ((URL, Bool) -> Void)?
     var onOpenSplitTab: ((URL) -> Void)?
+    var onDownload: ((URL, String?) -> Void)?
     var beforeNavigation: (() async -> Void)?
     var globalPrivacyControlEnabled = true
     private var preparation = UUID()
@@ -37,6 +38,14 @@ final class PageTransition: WebPage.NavigationDeciding {
             preferences.isGlobalPrivacyControlEnabled = globalPrivacyControlEnabled
         }
         preferences.preferredHTTPSNavigationPolicy = .automaticFallbackToHTTP
+
+        if action.shouldPerformDownload,
+           let destination = action.request.url,
+           ["http", "https"].contains(destination.scheme?.lowercased() ?? "") {
+            clear()
+            onDownload?(destination, nil)
+            return .cancel
+        }
 
         if action.target == nil, !action.shouldPerformDownload,
            let destination = action.request.url,
@@ -82,6 +91,22 @@ final class PageTransition: WebPage.NavigationDeciding {
            !viewport.isEmpty, let image = PlatformImage.fromData(data) {
             cover = .webpage(image)
             scheduleCommitTimeout()
+        }
+        return .allow
+    }
+
+    func decidePolicy(for response: WebPage.NavigationResponse) async -> WKNavigationResponsePolicy {
+        let httpResponse = response.response as? HTTPURLResponse
+        let disposition = httpResponse?.value(forHTTPHeaderField: "Content-Disposition")?.lowercased() ?? ""
+        let isAttachment = disposition.contains("attachment")
+        let shouldDownload = !response.canShowMimeType || isAttachment
+
+        if shouldDownload,
+           let url = response.response.url,
+           ["http", "https"].contains(url.scheme?.lowercased() ?? "") {
+            clear()
+            onDownload?(url, response.response.suggestedFilename)
+            return .cancel
         }
         return .allow
     }

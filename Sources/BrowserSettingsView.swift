@@ -1,3 +1,4 @@
+import AppKit
 import SwiftUI
 import UniformTypeIdentifiers
 
@@ -10,16 +11,21 @@ struct BrowserSettingsView: View {
     @State private var importStatus: String?
     @State private var homepageError: String?
     @State private var importError: String?
+    @State private var safariNeedsPermission = false
+    @State private var customListName = ""
+    @State private var customListURL = ""
+    @State private var customListError: String?
 
     var body: some View {
         TabView {
             Tab("General", systemImage: "gearshape") { generalSettings }
+            Tab("Shield", systemImage: "shield.lefthalf.filled") { shieldSettings }
             Tab("CrispType", systemImage: "textformat") { crispTypeSettings }
             Tab("Trackpad", systemImage: "hand.point.up.left") { trackpadSettings }
         }
-        .frame(width: 520, height: 405)
+        .frame(width: 540, height: 455)
         .onAppear { homepageInput = library.homepage?.absoluteString ?? "" }
-        .fileImporter(isPresented: $importing, allowedContentTypes: [.html]) { result in
+        .fileImporter(isPresented: $importing, allowedContentTypes: [.html, .propertyList, .json]) { result in
             Task { await importBookmarks(result) }
         }
     }
@@ -33,6 +39,18 @@ struct BrowserSettingsView: View {
                     }
                 }
                 .pickerStyle(.segmented)
+                Toggle("Weather Sky start page background", isOn: $library.weatherSkyBackgroundEnabled)
+                if library.weatherSkyBackgroundEnabled {
+                    Picker("Weather", selection: $library.weatherSkyScene) {
+                        ForEach(WeatherSkyScene.allCases) { scene in
+                            Text(scene.label).tag(scene)
+                        }
+                    }
+                    if library.weatherSkyScene == .automatic {
+                        LiveWeatherStatusView()
+                    }
+                    Toggle("Sky debug HUD", isOn: Bindable(SkyEnvironment.shared).hudVisible)
+                }
             } header: {
                 Text("Appearance")
             }
@@ -58,12 +76,35 @@ struct BrowserSettingsView: View {
             }
 
             Section {
-                Button("Import Bookmarks…") { importing = true }
+                HStack(spacing: 8) {
+                    Button("Import from Safari") {
+                        Task { await importFromBrowser("Safari") { try await library.importFromSafari() } }
+                    }
                     .disabled(readingBookmarks)
-                Text("Choose a bookmarks HTML export from Chrome, Safari, Firefox, or another browser.")
+
+                    Button("Import from Chrome") {
+                        Task { await importFromBrowser("Chrome") { try await library.importFromChrome() } }
+                    }
+                    .disabled(readingBookmarks)
+
+                    Button("Import from File…") {
+                        safariNeedsPermission = false
+                        importing = true
+                    }
+                    .disabled(readingBookmarks)
+                }
+                Text("Import directly from Safari or Chrome on this Mac, or choose an exported HTML, plist, or JSON bookmarks file.")
                     .font(.callout)
                     .foregroundStyle(.secondary)
                 feedback(status: importStatus, error: importError)
+                if safariNeedsPermission {
+                    Button("Open Full Disk Access Settings") {
+                        if let url = URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_AllFiles") {
+                            NSWorkspace.shared.open(url)
+                        }
+                    }
+                    .controlSize(.small)
+                }
             } header: {
                 Text("Bookmarks")
             }
@@ -72,14 +113,127 @@ struct BrowserSettingsView: View {
                 if #available(macOS 27.0, *) {
                     Toggle("Send Global Privacy Control (GPC)", isOn: $library.globalPrivacyControlEnabled)
                 }
+                Toggle("ShadowShield (Block accidental PII & EXIF leaks)", isOn: $library.shadowShieldEnabled)
                 Toggle("Block heavy ad & tracker scripts", isOn: $library.trackerBlockingEnabled)
                 Toggle("Block cookie & donation popups", isOn: $library.popupBlockingEnabled)
+                Toggle("Auto-dismiss promo banners & popups", isOn: $library.autoDismissBannersEnabled)
                 Toggle("Async image decoding (Smooth Scroll)", isOn: $library.scrollBoostEnabled)
-                Text("Sends the native WebKit Sec-GPC: 1 preference signal, blocks third-party ad and session-replay scripts from the first request, and decodes images off the scroll paint path.")
+                Text("ShadowShield stays invisible while typing and pops up only to block accidental personal data leaks or strip EXIF metadata from uploaded photos.")
                     .font(.callout)
                     .foregroundStyle(.secondary)
             } header: {
                 Text("Privacy & Performance")
+            }
+        }
+        .formStyle(.grouped)
+    }
+
+    private var shieldSettings: some View {
+        @Bindable var shield = ShieldEngine.shared
+        return Form {
+            Section {
+                Toggle("Enable Ren Shield (Ads & Trackers)", isOn: $shield.enabled)
+                Toggle("Skip YouTube sponsored segments (SponsorBlock)", isOn: $shield.sponsorBlockEnabled)
+                HStack {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("\(shield.compiledRuleCount.formatted()) active rules · cold start \(shield.coldStartMilliseconds) ms")
+                            .font(.callout)
+                            .foregroundStyle(.secondary)
+                        if let updated = shield.lastUpdatedAt {
+                            Text("Last updated \(updated.formatted(date: .abbreviated, time: .shortened))")
+                                .font(.caption)
+                                .foregroundStyle(.tertiary)
+                        }
+                    }
+                    Spacer()
+                    Button(shield.isUpdatingLists ? "Updating…" : "Update Lists Now") {
+                        Task { await shield.refreshLists(force: true) }
+                    }
+                    .disabled(shield.isUpdatingLists)
+                }
+            } header: {
+                Text("Protection")
+            }
+
+            Section {
+                ForEach(shield.filterLists) { list in
+                    HStack {
+                        Toggle(isOn: Binding(
+                            get: { list.enabled },
+                            set: { shield.setListEnabled(list.id, enabled: $0) }
+                        )) {
+                            VStack(alignment: .leading, spacing: 1) {
+                                Text(list.name)
+                                Text(list.url.host() ?? list.url.absoluteString)
+                                    .font(.caption)
+                                    .foregroundStyle(.secondary)
+                            }
+                        }
+                        if !list.isBuiltIn {
+                            Button(role: .destructive) {
+                                shield.removeCustomList(list.id)
+                            } label: {
+                                Image(systemName: "trash")
+                            }
+                            .buttonStyle(.borderless)
+                        }
+                    }
+                }
+                HStack(spacing: 6) {
+                    TextField("Name", text: $customListName)
+                        .frame(width: 110)
+                    TextField("https://example.com/list.txt", text: $customListURL)
+                    Button("Add") {
+                        if shield.addCustomList(name: customListName, urlString: customListURL) {
+                            customListName = ""
+                            customListURL = ""
+                            customListError = nil
+                        } else {
+                            customListError = "Enter a valid HTTP/HTTPS filter list URL."
+                        }
+                    }
+                    .disabled(customListURL.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                }
+                if let customListError {
+                    Text(customListError).font(.caption).foregroundStyle(.red)
+                }
+            } header: {
+                Text("Filter Lists")
+            }
+
+            Section {
+                TextEditor(text: $shield.customRules)
+                    .font(.system(.caption, design: .monospaced))
+                    .frame(height: 68)
+                Button("Apply Custom Rules") { shield.applyCustomRules() }
+            } header: {
+                Text("Custom Rules (ABP / uBO Syntax)")
+            }
+
+            if !shield.pausedDomains.isEmpty {
+                Section("Whitelisted Websites") {
+                    ForEach(Array(shield.pausedDomains).sorted(), id: \.self) { host in
+                        HStack {
+                            Text(host)
+                            Spacer()
+                            Button("Remove") { shield.togglePause(for: host) }
+                                .controlSize(.small)
+                        }
+                    }
+                }
+            }
+
+            if !shield.whitelistedMediaHosts.isEmpty {
+                Section("Whitelisted Media Hosts") {
+                    ForEach(Array(shield.whitelistedMediaHosts).sorted(), id: \.self) { host in
+                        HStack {
+                            Text(host)
+                            Spacer()
+                            Button("Remove") { shield.removeWhitelistedMediaHost(host) }
+                                .controlSize(.small)
+                        }
+                    }
+                }
             }
         }
         .formStyle(.grouped)
@@ -185,9 +339,35 @@ struct BrowserSettingsView: View {
         }
     }
 
+    private func importFromBrowser(_ name: String, action: () async throws -> Int) async {
+        readingBookmarks = true
+        importError = nil
+        safariNeedsPermission = false
+        importStatus = "Importing bookmarks from \(name)…"
+        defer { readingBookmarks = false }
+        do {
+            let count = try await action()
+            importStatus = switch count {
+            case 0: "All \(name) bookmarks are already saved."
+            case 1: "Imported 1 bookmark from \(name)."
+            default: "Imported \(count) bookmarks from \(name)."
+            }
+        } catch let error as LibraryError {
+            importStatus = nil
+            importError = error.localizedDescription
+            if case .safariPermissionDenied = error {
+                safariNeedsPermission = true
+            }
+        } catch {
+            importStatus = nil
+            importError = error.localizedDescription
+        }
+    }
+
     private func importBookmarks(_ selection: Result<URL, Error>) async {
         readingBookmarks = true
         importError = nil
+        safariNeedsPermission = false
         importStatus = "Importing bookmarks…"
         defer { readingBookmarks = false }
         do {

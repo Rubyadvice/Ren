@@ -27,5 +27,9 @@
 	</dict>
 	<key>NSHighResolutionCapable</key>
 	<true/>
+	<key>NSLocationUsageDescription</key>
+	<string>Ren uses your approximate location to match the start page sky to your current weather.</string>
+	<key>NSLocationWhenInUseUsageDescription</key>
+	<string>Ren uses your approximate location to match the start page sky to your current weather.</string>
 </dict>
 </plist>

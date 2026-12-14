@@ -34,6 +34,15 @@ enum WebPerformanceBoost {
         )
     }
 
+    static var bannerDismissScript: WKUserScript {
+        WKUserScript(
+            source: bannerDismissSource,
+            injectionTime: .atDocumentEnd,
+            forMainFrameOnly: true,
+            in: world
+        )
+    }
+
     static func prewarmTrackerRuleList() {
         guard cachedRuleList == nil, compileTask == nil else { return }
         _ = Task { _ = await trackerRuleList() }
@@ -238,6 +247,129 @@ enum WebPerformanceBoost {
                 });
                 observer.observe(document.body, { childList: true, subtree: true });
                 // Disconnect after initial load window so scrolling has zero observer overhead.
+                setTimeout(() => observer.disconnect(), 6000);
+            }
+        }
+        """
+
+    private static let bannerDismissSource = """
+        if (location.protocol === 'http:' || location.protocol === 'https:') {
+            const knownBannerSelectors = [
+                '.js-notice', '.js-global-notice', '[data-target="global-notice"]',
+                '[data-testid="announcement-banner"]', '[class*="AnnouncementBanner" i]',
+                '[class*="announcement-bar" i]', '[class*="announcement-banner" i]',
+                '[id*="announcement-banner" i]', '[id*="announcement-bar" i]',
+                '[class*="promo-banner" i]', '[id*="promo-banner" i]',
+                '[class*="marketing-banner" i]', '[class*="site-banner" i]',
+                '[class*="top-banner" i]', '[id*="smartbanner" i]', '[class*="smartbanner" i]',
+                '[class*="app-banner" i]', '#credential_picker_container',
+                '[class*="newsletter-popup" i]', '[class*="newsletter-modal" i]'
+            ].join(',');
+
+            const promoModalPattern = /(join us live|register now|subscribe to our newsletter|sign up for our newsletter|get the app|open in (the )?app|limited[- ]time offer|don['’]t miss out|live event|webinar|continue with google|sign in with google)/i;
+
+            const findDismissButton = root => {
+                if (!(root instanceof Element)) return null;
+                const explicit = root.querySelector(
+                    'button[aria-label*="close" i], button[aria-label*="dismiss" i], button[title*="close" i], button[title*="dismiss" i], button.js-notice-dismiss, [data-dismiss], [data-action*="dismiss" i], [data-testid*="close" i], [data-testid*="dismiss" i], [class*="close-btn" i], [class*="close-button" i], [class*="dismiss" i]'
+                );
+                if (explicit instanceof HTMLElement) return explicit;
+                const buttons = root.querySelectorAll('button, [role="button"]');
+                for (let i = 0; i < buttons.length; i++) {
+                    const btn = buttons[i];
+                    const txt = (btn.textContent || '').trim();
+                    if (txt === '×' || txt === '✕' || txt === '✖' || txt === 'X') {
+                        return btn;
+                    }
+                    const svg = btn.querySelector('svg');
+                    if (svg && txt === '' && btn.getBoundingClientRect().width <= 44) {
+                        const rect = btn.getBoundingClientRect();
+                        const parentRect = root.getBoundingClientRect();
+                        if (rect.right >= parentRect.right - 48) return btn;
+                    }
+                }
+                return null;
+            };
+
+            const dismissElement = el => {
+                if (!(el instanceof Element) || el.dataset.renBannerHandled === '1') return false;
+                if (el.querySelector('input[type="password"]')) return false;
+                el.dataset.renBannerHandled = '1';
+                const closeBtn = findDismissButton(el);
+                if (closeBtn && typeof closeBtn.click === 'function') {
+                    try { closeBtn.click(); } catch (_) {}
+                }
+                setTimeout(() => {
+                    if (el.isConnected) {
+                        const style = getComputedStyle(el);
+                        if (style.display !== 'none' && style.visibility !== 'hidden') {
+                            el.style.setProperty('display', 'none', 'important');
+                        }
+                    }
+                }, 80);
+                return true;
+            };
+
+            const looksLikeTopDismissibleBanner = el => {
+                if (!(el instanceof Element)) return false;
+                const tag = el.tagName;
+                if (tag === 'NAV' || tag === 'MAIN' || tag === 'ARTICLE' || tag === 'FORM') return false;
+                if (el.querySelector('input[type="password"], input[type="search"], nav')) return false;
+                const style = getComputedStyle(el);
+                if (style.display === 'none' || style.visibility === 'hidden') return false;
+                const rect = el.getBoundingClientRect();
+                if (rect.top < -4 || rect.top > 48) return false;
+                if (rect.height < 28 || rect.height > 135) return false;
+                if (rect.width < innerWidth * 0.65) return false;
+                // Avoid hiding real site headers that hold navigation menus.
+                if (el.querySelectorAll('a').length > 3) return false;
+                return findDismissButton(el) !== null;
+            };
+
+            const looksLikePromoPopup = el => {
+                if (!(el instanceof Element)) return false;
+                if (el.querySelector('input[type="password"]')) return false;
+                const style = getComputedStyle(el);
+                if (style.display === 'none' || style.visibility === 'hidden') return false;
+                const isFloating = style.position === 'fixed' || style.position === 'sticky' ||
+                    el.getAttribute('role') === 'dialog' || el.getAttribute('aria-modal') === 'true';
+                if (!isFloating) return false;
+                const rect = el.getBoundingClientRect();
+                if (rect.width < 180 || rect.height < 56 || rect.height > innerHeight * 0.85) return false;
+                const text = (el.innerText || '').slice(0, 1000);
+                return promoModalPattern.test(text);
+            };
+
+            const sweepBanners = () => {
+                document.querySelectorAll(knownBannerSelectors).forEach(el => {
+                    if (el.querySelector && el.querySelector('input[type="password"], nav')) return;
+                    dismissElement(el);
+                });
+                const nodes = document.querySelectorAll('section, aside, div, [role="banner"], [role="dialog"], [role="region"]');
+                for (let i = 0; i < nodes.length && i < 220; i++) {
+                    const el = nodes[i];
+                    if (el.dataset.renBannerHandled === '1') continue;
+                    if (looksLikeTopDismissibleBanner(el) || looksLikePromoPopup(el)) {
+                        dismissElement(el);
+                    }
+                }
+            };
+
+            sweepBanners();
+            setTimeout(sweepBanners, 500);
+            setTimeout(sweepBanners, 1500);
+
+            if (document.body) {
+                let pending = false;
+                const observer = new MutationObserver(() => {
+                    if (pending) return;
+                    pending = true;
+                    requestAnimationFrame(() => {
+                        pending = false;
+                        sweepBanners();
+                    });
+                });
+                observer.observe(document.body, { childList: true, subtree: true });
                 setTimeout(() => observer.disconnect(), 6000);
             }
         }
