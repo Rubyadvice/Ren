@@ -15,6 +15,7 @@ struct IOSSettingsView: View {
     var body: some View {
         NavigationStack {
             Form {
+                appearanceSection
                 homepageSection
                 bookmarksSection
                 performanceSection
@@ -31,6 +32,18 @@ struct IOSSettingsView: View {
             .fileImporter(isPresented: $importing, allowedContentTypes: [.html]) { result in
                 Task { await importBookmarks(result) }
             }
+        }
+        .preferredColorScheme(library.appearance.colorScheme)
+    }
+
+    private var appearanceSection: some View {
+        Section("Appearance") {
+            Picker("Appearance", selection: $library.appearance) {
+                ForEach(AppearanceMode.allCases, id: \.self) { mode in
+                    Text(mode.label).tag(mode)
+                }
+            }
+            .pickerStyle(.segmented)
         }
     }
 

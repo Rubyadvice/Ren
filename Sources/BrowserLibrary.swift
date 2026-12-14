@@ -1,5 +1,39 @@
 import Foundation
 import Observation
+import SwiftUI
+#if canImport(AppKit)
+import AppKit
+#endif
+
+enum AppearanceMode: String, CaseIterable, Codable, Sendable {
+    case system, light, dark
+
+    var label: String {
+        switch self {
+        case .system: "System"
+        case .light: "Light"
+        case .dark: "Dark"
+        }
+    }
+
+    var colorScheme: ColorScheme? {
+        switch self {
+        case .system: nil
+        case .light: .light
+        case .dark: .dark
+        }
+    }
+
+    #if canImport(AppKit)
+    var nsAppearance: NSAppearance? {
+        switch self {
+        case .system: nil
+        case .light: NSAppearance(named: .aqua)
+        case .dark: NSAppearance(named: .darkAqua)
+        }
+    }
+    #endif
+}
 
 struct Bookmark: Codable, Identifiable, Sendable {
     let title: String
@@ -25,6 +59,14 @@ final class BrowserLibrary {
     }
     var globalPrivacyControlEnabled: Bool {
         didSet { defaults.set(globalPrivacyControlEnabled, forKey: "globalPrivacyControlEnabled") }
+    }
+    var appearance: AppearanceMode {
+        didSet {
+            defaults.set(appearance.rawValue, forKey: "appearance")
+            #if canImport(AppKit)
+            NSApp?.appearance = appearance.nsAppearance
+            #endif
+        }
     }
     #if os(macOS)
     var tabSwipe: TabSwipeSettings {
@@ -58,6 +100,11 @@ final class BrowserLibrary {
         scrollBoostEnabled = defaults.object(forKey: "scrollBoostEnabled") as? Bool ?? true
         trackerBlockingEnabled = defaults.object(forKey: "trackerBlockingEnabled") as? Bool ?? true
         globalPrivacyControlEnabled = defaults.object(forKey: "globalPrivacyControlEnabled") as? Bool ?? true
+        let initialAppearance = defaults.string(forKey: "appearance").flatMap(AppearanceMode.init(rawValue:)) ?? .system
+        appearance = initialAppearance
+        #if canImport(AppKit)
+        NSApp?.appearance = initialAppearance.nsAppearance
+        #endif
         #if os(macOS)
         tabSwipe = defaults.data(forKey: "tabSwipe").flatMap { try? JSONDecoder().decode(TabSwipeSettings.self, from: $0) }
             ?? TabSwipeSettings()

@@ -31,9 +31,7 @@ struct WebViewTuning: NSViewRepresentable {
         func applyIfReady() {
             if let wk = webView ?? locateWebView() {
                 webView = wk
-                if abs(wk.pageZoom - targetZoom) > 0.001 {
-                    wk.pageZoom = targetZoom
-                }
+                configure(wk)
                 return
             }
             guard window != nil, !scheduledRetry else { return }
@@ -43,10 +41,17 @@ struct WebViewTuning: NSViewRepresentable {
                 scheduledRetry = false
                 if let wk = webView ?? locateWebView() {
                     webView = wk
-                    if abs(wk.pageZoom - targetZoom) > 0.001 {
-                        wk.pageZoom = targetZoom
-                    }
+                    configure(wk)
                 }
+            }
+        }
+
+        private func configure(_ wk: WKWebView) {
+            if !wk.allowsBackForwardNavigationGestures {
+                wk.allowsBackForwardNavigationGestures = true
+            }
+            if abs(wk.pageZoom - targetZoom) > 0.001 {
+                wk.pageZoom = targetZoom
             }
         }
 
@@ -109,9 +114,7 @@ struct WebViewTuning: UIViewRepresentable {
         func applyIfReady() {
             if let wk = webView ?? locateWebView() {
                 webView = wk
-                if abs(wk.pageZoom - targetZoom) > 0.001 {
-                    wk.pageZoom = targetZoom
-                }
+                configure(wk)
                 return
             }
             guard window != nil, !scheduledRetry else { return }
@@ -121,10 +124,17 @@ struct WebViewTuning: UIViewRepresentable {
                 scheduledRetry = false
                 if let wk = webView ?? locateWebView() {
                     webView = wk
-                    if abs(wk.pageZoom - targetZoom) > 0.001 {
-                        wk.pageZoom = targetZoom
-                    }
+                    configure(wk)
                 }
+            }
+        }
+
+        private func configure(_ wk: WKWebView) {
+            if !wk.allowsBackForwardNavigationGestures {
+                wk.allowsBackForwardNavigationGestures = true
+            }
+            if abs(wk.pageZoom - targetZoom) > 0.001 {
+                wk.pageZoom = targetZoom
             }
         }
 

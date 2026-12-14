@@ -3,20 +3,22 @@ import SwiftUI
 
 struct PinchMinimizeMonitor: NSViewRepresentable {
     let enabled: Bool
+    let onBegan: () -> Void
     let onProgress: (CGFloat) -> Void
     let onMinimize: () -> Void
 
     func makeNSView(context: Context) -> PinchView { PinchView() }
 
     func updateNSView(_ view: PinchView, context: Context) {
-        view.configure(enabled: enabled, onProgress: onProgress, onMinimize: onMinimize)
+        view.configure(enabled: enabled, onBegan: onBegan, onProgress: onProgress, onMinimize: onMinimize)
     }
 
     final class PinchView: NSView {
-        private static let triggerThreshold: CGFloat = -0.22
-        private static let releaseThreshold: CGFloat = -0.16
+        private static let triggerThreshold: CGFloat = -0.18
+        private static let releaseThreshold: CGFloat = -0.13
 
         private var enabled = false
+        private var onBegan: (() -> Void)?
         private var onProgress: ((CGFloat) -> Void)?
         private var onMinimize: (() -> Void)?
         private var monitor: Any?
@@ -26,12 +28,18 @@ struct PinchMinimizeMonitor: NSViewRepresentable {
 
         override func hitTest(_ point: NSPoint) -> NSView? { nil }
 
-        func configure(enabled: Bool, onProgress: @escaping (CGFloat) -> Void, onMinimize: @escaping () -> Void) {
+        func configure(
+            enabled: Bool,
+            onBegan: @escaping () -> Void,
+            onProgress: @escaping (CGFloat) -> Void,
+            onMinimize: @escaping () -> Void
+        ) {
             self.enabled = enabled
+            self.onBegan = onBegan
             self.onProgress = onProgress
             self.onMinimize = onMinimize
             if !enabled {
-                resetGesture()
+                resetGesture(notifyZero: false)
             }
             refreshMonitor()
         }
@@ -62,15 +70,15 @@ struct PinchMinimizeMonitor: NSViewRepresentable {
         private func stopMonitoring() {
             if let monitor { NSEvent.removeMonitor(monitor) }
             monitor = nil
-            resetGesture()
+            resetGesture(notifyZero: true)
         }
 
-        private func resetGesture() {
+        private func resetGesture(notifyZero: Bool) {
             let wasTracking = trackingPinchIn
             cumulative = 0
             triggered = false
             trackingPinchIn = false
-            if wasTracking {
+            if notifyZero && wasTracking {
                 onProgress?(0)
             }
         }
@@ -83,28 +91,32 @@ struct PinchMinimizeMonitor: NSViewRepresentable {
             }
 
             if event.phase.contains(.cancelled) {
-                resetGesture()
+                resetGesture(notifyZero: true)
                 return false
             }
 
             if triggered {
                 if event.phase.contains(.ended) {
-                    resetGesture()
+                    resetGesture(notifyZero: false)
                 }
                 return true
             }
 
             cumulative += event.magnification
 
-            if cumulative < -0.02 {
-                trackingPinchIn = true
+            if cumulative < -0.015 {
+                if !trackingPinchIn {
+                    trackingPinchIn = true
+                    onBegan?()
+                }
                 let progress = min(1, max(0, cumulative / Self.triggerThreshold))
                 onProgress?(progress)
 
                 if cumulative <= Self.triggerThreshold {
                     triggered = true
                     trackingPinchIn = false
-                    onProgress?(0)
+                    // Do NOT reset progress to 0 before minimizing; BrowserView hands off
+                    // synchronously from the pinched scale to MinimizingTabFlightView.
                     onMinimize?()
                     return true
                 }
@@ -115,11 +127,12 @@ struct PinchMinimizeMonitor: NSViewRepresentable {
 
             if event.phase.contains(.ended) {
                 let shouldMinimize = trackingPinchIn && cumulative <= Self.releaseThreshold
-                resetGesture()
                 if shouldMinimize {
+                    resetGesture(notifyZero: false)
                     onMinimize?()
                     return true
                 }
+                resetGesture(notifyZero: true)
             }
 
             return trackingPinchIn

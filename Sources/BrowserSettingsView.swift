@@ -27,6 +27,17 @@ struct BrowserSettingsView: View {
     private var generalSettings: some View {
         Form {
             Section {
+                Picker("Appearance", selection: $library.appearance) {
+                    ForEach(AppearanceMode.allCases, id: \.self) { mode in
+                        Text(mode.label).tag(mode)
+                    }
+                }
+                .pickerStyle(.segmented)
+            } header: {
+                Text("Appearance")
+            }
+
+            Section {
                 TextField("Homepage", text: $homepageInput, prompt: Text("https://example.com"))
                     .onSubmit { saveHomepage() }
                     .onChange(of: homepageInput) { homepageStatus = nil; homepageError = nil }

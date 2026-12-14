@@ -7,6 +7,7 @@ struct RenIOSApp: App {
     var body: some Scene {
         WindowGroup {
             IOSBrowserView(library: library)
+                .preferredColorScheme(library.appearance.colorScheme)
         }
     }
 }

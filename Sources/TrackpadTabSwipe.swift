@@ -124,6 +124,8 @@ struct TabSwipeMonitor: NSViewRepresentable {
         private var monitor: Any?
         private weak var touchHost: NSView?
         private var addedIndirectTouches = false
+        private var threeFingerTouchActive = false
+        private var suppressUntilAllLifted = false
         private var suppressMomentumScroll = false
         var onScrolling: ((Bool) -> Void)?
         private var idleTimer: Timer?
@@ -203,12 +205,16 @@ struct TabSwipeMonitor: NSViewRepresentable {
             }
             if addedIndirectTouches { touchHost?.allowedTouchTypes.remove(.indirect) }
             addedIndirectTouches = false
+            threeFingerTouchActive = false
+            suppressUntilAllLifted = false
             suppressMomentumScroll = false
             touchHost = nil
             cancelActiveSwipe()
         }
 
         private func cancelActiveSwipe() {
+            threeFingerTouchActive = false
+            suppressUntilAllLifted = false
             suppressMomentumScroll = false
             if let event = swipe.cancelIfActive() {
                 onEvent?(event)
@@ -226,6 +232,16 @@ struct TabSwipeMonitor: NSViewRepresentable {
                     return false
                 }
                 let active = touches.filter { !$0.phase.intersection(.touching).isEmpty }
+                if active.count >= 3 {
+                    threeFingerTouchActive = true
+                    suppressUntilAllLifted = true
+                    suppressMomentumScroll = true
+                } else {
+                    threeFingerTouchActive = false
+                    if active.isEmpty {
+                        suppressUntilAllLifted = false
+                    }
+                }
                 if active.count < 3 && !swipe.hasCandidate { return false }
                 let points = active.reduce(into: [AnyHashable: CGPoint]()) { points, touch in
                     guard let identity = touch.identity as? AnyHashable else { return }
@@ -234,16 +250,16 @@ struct TabSwipeMonitor: NSViewRepresentable {
                 }
                 let ended = touches.contains { $0.phase.contains(.ended) }
                 if let swipeEvent = swipe.update(points, ended: ended, settings: settings) {
-                    suppressMomentumScroll = swipeEvent != .cancelled
+                    suppressMomentumScroll = true
                     onEvent?(swipeEvent)
                 }
                 return false
             case .scrollWheel:
+                if event.hasPreciseScrollingDeltas && (threeFingerTouchActive || suppressUntilAllLifted || swipe.ownsScroll) {
+                    return true
+                }
                 if !event.hasPreciseScrollingDeltas || event.phase.contains(.began) {
                     suppressMomentumScroll = false
-                }
-                if event.hasPreciseScrollingDeltas && swipe.ownsScroll {
-                    return true
                 }
                 if suppressMomentumScroll {
                     if !event.momentumPhase.isEmpty {

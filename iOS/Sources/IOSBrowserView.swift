@@ -164,6 +164,7 @@ struct IOSBrowserView: View {
                         .accessibilityHidden(true)
                 }
                 .webViewElementFullscreenBehavior(.enabled)
+                .webViewBackForwardNavigationGestures(.enabled)
                 .webViewOnScrollGeometryChange(for: Int.self, of: {
                     max(0, Int((($0.contentOffset.y + $0.contentInsets.top) / 12).rounded()))
                 }) { previous, current in
@@ -497,6 +498,7 @@ struct IOSBrowserView: View {
             animateControls {
                 session.minimizeToTabBar(target)
                 toolbarExpanded = true
+                editingAddress = true
             }
             return
         }
@@ -509,58 +511,46 @@ struct IOSBrowserView: View {
             width: size.width * startScale,
             height: size.height * startScale
         )
-        let representation = WebPage.ExportedContentConfiguration.image(
-            region: .rect(CGRect(origin: .zero, size: size)),
-            snapshotWidth: min(640, size.width),
-            afterScreenUpdates: false
+
+        minimizingFlight = MinimizingTabFlight(
+            tabID: target.id,
+            title: target.displayTitle,
+            image: target.thumbnail,
+            startRect: startRect,
+            startCornerRadius: 20,
+            tileCornerRadius: 10
         )
+        session.minimizeToTabBar(target)
+        animateControls { toolbarExpanded = true }
 
         minimizeTask = Task {
-            let snapshot: PlatformImage?
-            if let data = try? await target.page.exported(as: representation),
-               let image = PlatformImage.fromData(data) {
-                snapshot = image
-            } else {
-                snapshot = target.thumbnail
-            }
-            guard !Task.isCancelled, session.active === target, !target.isOnStartPage else { return }
-
-            minimizingFlight = MinimizingTabFlight(
-                tabID: target.id,
-                title: target.displayTitle,
-                image: snapshot,
-                startRect: startRect,
-                startCornerRadius: 20,
-                tileCornerRadius: 10
-            )
-            session.minimizeToTabBar(target)
-            animateControls { toolbarExpanded = true }
-
             await Task.yield()
             let fallbackRect = CGRect(x: size.width - 96, y: size.height - 48, width: 34, height: 34)
             launchMinimizeFlight(for: target.id, to: tabsButtonFrame.isEmpty ? fallbackRect : tabsButtonFrame)
 
-            try? await Task.sleep(for: .milliseconds(700))
+            try? await Task.sleep(for: .milliseconds(650))
             guard !Task.isCancelled else { return }
             if minimizingFlight?.tabID == target.id {
                 minimizingFlight = nil
             }
+            editingAddress = true
         }
     }
 
     private func launchMinimizeFlight(for tabID: UUID, to frame: CGRect) {
         guard let flight = minimizingFlight, flight.tabID == tabID, !flight.landed else { return }
-        withAnimation(.spring(duration: 0.44, bounce: 0.14)) {
+        withAnimation(.spring(duration: 0.42, bounce: 0.12)) {
             minimizingFlight?.targetRect = frame
             minimizingFlight?.landed = true
         }
         minimizeTask?.cancel()
         minimizeTask = Task {
-            try? await Task.sleep(for: .milliseconds(480))
+            try? await Task.sleep(for: .milliseconds(460))
             guard !Task.isCancelled else { return }
             if minimizingFlight?.tabID == tabID {
                 minimizingFlight = nil
             }
+            editingAddress = true
         }
     }
 

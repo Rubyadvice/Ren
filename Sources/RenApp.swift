@@ -9,6 +9,8 @@ struct RenApp: App {
     var body: some Scene {
         WindowGroup("Ren") {
             BrowserView(library: library)
+                .preferredColorScheme(library.appearance.colorScheme)
+                .onAppear { NSApp?.appearance = library.appearance.nsAppearance }
         }
         .windowStyle(.hiddenTitleBar)
         .defaultSize(width: 1100, height: 760)
@@ -77,6 +79,7 @@ struct RenApp: App {
         }
         Settings {
             BrowserSettingsView(library: library)
+                .preferredColorScheme(library.appearance.colorScheme)
         }
     }
 }

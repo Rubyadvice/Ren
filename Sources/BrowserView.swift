@@ -27,6 +27,8 @@ struct BrowserView: View {
     @State private var tabBarFrames: [UUID: CGRect] = [:]
     @State private var minimizingFlight: MinimizingTabFlight?
     @State private var minimizeTask: Task<Void, Never>?
+    @State private var pinchSnapshot: PlatformImage?
+    @State private var pinchSnapshotTask: Task<Void, Never>?
     @FocusState private var editingTabID: UUID?
     @Environment(\.dismiss) private var dismiss
     @Environment(\.controlActiveState) private var controlActiveState
@@ -132,8 +134,13 @@ struct BrowserView: View {
             .background {
                 PinchMinimizeMonitor(
                     enabled: !tab.isOnStartPage && tab.page.fullscreenState == .notInFullscreen && tabSwitcher == nil,
+                    onBegan: {
+                        prewarmPinchSnapshot(for: tab)
+                    },
                     onProgress: { progress in
                         if progress == 0 {
+                            pinchSnapshotTask?.cancel()
+                            pinchSnapshot = nil
                             animateControls { pinchProgress = 0 }
                         } else {
                             pinchProgress = progress
@@ -600,14 +607,39 @@ struct BrowserView: View {
         }
     }
 
+    private func prewarmPinchSnapshot(for tab: BrowserTab) {
+        pinchSnapshotTask?.cancel()
+        pinchSnapshot = nil
+        guard !reduceMotion, viewportSize.width > 0, viewportSize.height > 0 else { return }
+        let size = viewportSize
+        let representation = WebPage.ExportedContentConfiguration.image(
+            region: .rect(CGRect(origin: .zero, size: size)),
+            snapshotWidth: min(640, size.width),
+            afterScreenUpdates: false
+        )
+        pinchSnapshotTask = Task {
+            guard let data = try? await tab.page.exported(as: representation),
+                  !Task.isCancelled,
+                  let image = PlatformImage.fromData(data) else { return }
+            pinchSnapshot = image
+        }
+    }
+
     private func minimizeActiveTab() {
         let target = session.active
         guard !target.isOnStartPage else { return }
         minimizeTask?.cancel()
+        pinchSnapshotTask?.cancel()
+
+        let snapshot = pinchSnapshot ?? target.thumbnail
+        pinchSnapshot = nil
 
         guard !reduceMotion, viewportSize.width > 0, viewportSize.height > 0 else {
             pinchProgress = 0
-            showTabs { session.minimizeToTabBar(target) }
+            showTabs {
+                session.minimizeToTabBar(target)
+                requestedAddressFocus = AddressFocusRequest(tabID: session.active.id, selectAll: true)
+            }
             return
         }
 
@@ -620,46 +652,31 @@ struct BrowserView: View {
             height: size.height * startScale
         )
         let startRadius = max(14, pinchProgress * 18)
-        let representation = WebPage.ExportedContentConfiguration.image(
-            region: .rect(CGRect(origin: .zero, size: size)),
-            snapshotWidth: min(720, size.width),
-            afterScreenUpdates: false
+
+        // Synchronous 0ms handoff: mount the flying card at the exact pinched scale
+        // on the same frame we switch to Start Page and focus the URL bar.
+        minimizingFlight = MinimizingTabFlight(
+            tabID: target.id,
+            title: target.displayTitle,
+            image: snapshot,
+            startRect: startRect,
+            startCornerRadius: startRadius,
+            tileCornerRadius: 14
         )
+        pinchProgress = 0
+        session.minimizeToTabBar(target)
+        requestedAddressFocus = AddressFocusRequest(tabID: session.active.id, selectAll: true)
+        animateControls {
+            showsControls = true
+            toolbarExpanded = true
+        }
 
         minimizeTask = Task {
-            let snapshot: PlatformImage?
-            if let data = try? await target.page.exported(as: representation),
-               let image = PlatformImage.fromData(data) {
-                snapshot = image
-            } else {
-                snapshot = target.thumbnail
-            }
-            guard !Task.isCancelled, session.active === target, !target.isOnStartPage else { return }
-
-            minimizingFlight = MinimizingTabFlight(
-                tabID: target.id,
-                title: target.displayTitle,
-                image: snapshot,
-                startRect: startRect,
-                startCornerRadius: startRadius,
-                tileCornerRadius: 14
-            )
-            pinchProgress = 0
-            editingTabID = nil
-            requestedAddressFocus = nil
-            session.minimizeToTabBar(target)
-            animateControls {
-                showsControls = true
-                toolbarExpanded = true
-            }
-
-            // Wait one layout tick for the expanded tab bar to report the inactive tab pill's frame.
             await Task.yield()
             if let frame = tabBarFrames[target.id] {
                 launchMinimizeFlight(for: target.id, to: frame)
             }
-
-            try? await Task.sleep(for: .milliseconds(700))
+            try? await Task.sleep(for: .milliseconds(650))
             guard !Task.isCancelled else { return }
             if minimizingFlight?.tabID == target.id {
                 minimizingFlight = nil
@@ -669,13 +686,13 @@ struct BrowserView: View {
 
     private func launchMinimizeFlight(for tabID: UUID, to frame: CGRect) {
         guard let flight = minimizingFlight, flight.tabID == tabID, !flight.landed else { return }
-        withAnimation(.spring(duration: 0.44, bounce: 0.14)) {
+        withAnimation(.spring(duration: 0.42, bounce: 0.12)) {
             minimizingFlight?.targetRect = frame
             minimizingFlight?.landed = true
         }
         minimizeTask?.cancel()
         minimizeTask = Task {
-            try? await Task.sleep(for: .milliseconds(480))
+            try? await Task.sleep(for: .milliseconds(460))
             guard !Task.isCancelled else { return }
             if minimizingFlight?.tabID == tabID {
                 minimizingFlight = nil
@@ -811,6 +828,7 @@ private struct PageWebView: View {
                     .accessibilityHidden(true)
             }
             .webViewElementFullscreenBehavior(.enabled)
+            .webViewBackForwardNavigationGestures(.enabled)
             .webViewOnScrollGeometryChange(for: CGFloat?.self, of: {
                 watchOffset ? $0.contentOffset.y : nil
             }) { old, new in
