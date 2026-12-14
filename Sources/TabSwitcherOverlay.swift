@@ -4,75 +4,71 @@ import SwiftUI
 struct TabSwitcherOverlay: View {
     let tabs: [BrowserTab]
     let selectedIndex: Int
-    let homepageThumbnail: PlatformImage?
-    let bookmarks: [Bookmark]
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
     @Environment(\.colorSchemeContrast) private var contrast
 
     private var safeIndex: Int {
-        min(max(selectedIndex, 0), tabs.count)
+        guard !tabs.isEmpty else { return 0 }
+        return min(max(selectedIndex, 0), tabs.count - 1)
     }
 
     var body: some View {
         let selectedTab = tabs.indices.contains(safeIndex) ? tabs[safeIndex] : nil
-        let selectedTitle = selectedTab?.displayTitle ?? "New Tab"
+        let selectedTitle = selectedTab?.displayTitle ?? "Tab"
         let cardWidth: CGFloat = 166
         let gap: CGFloat = 10
         let padding: CGFloat = 16
         let openTabsWidth = CGFloat(tabs.count) * cardWidth + CGFloat(max(0, tabs.count - 1)) * gap + 6
         return GeometryReader { viewport in
             let maxWidth = max(cardWidth + padding * 2, viewport.size.width - 72)
-            let scrollWidth = min(openTabsWidth, max(0, maxWidth - padding * 2 - cardWidth - gap))
+            let scrollWidth = min(openTabsWidth, max(0, maxWidth - padding * 2))
             ZStack {
                 Color.black.opacity(reduceTransparency ? 0.28 : 0.16)
                     .ignoresSafeArea()
 
                 surface {
                     VStack(spacing: 12) {
-                        HStack(spacing: gap) {
-                            ScrollViewReader { scroll in
-                                ScrollView(.horizontal) {
-                                    HStack(spacing: gap) {
-                                        ForEach(Array(tabs.enumerated()), id: \.element.id) { index, tab in
-                                            tabCard(tab.displayTitle, isSelected: index == safeIndex) { preview(for: tab) }
-                                                .id(tab.id)
-                                        }
-                                    }
-                                    .padding(.horizontal, 3)
-                                }
-                                .scrollIndicators(.hidden)
-                                .scrollClipDisabled()
-                                .padding(.vertical, 6)
-                                .frame(width: scrollWidth)
-                                .onChange(of: selectedTab?.id ?? tabs.last?.id, initial: true) { _, id in
-                                    guard let id else { return }
-                                    withAnimation(reduceMotion ? nil : .spring(response: 0.22, dampingFraction: 0.88)) {
-                                        scroll.scrollTo(id, anchor: .center)
+                        ScrollViewReader { scroll in
+                            ScrollView(.horizontal) {
+                                HStack(spacing: gap) {
+                                    ForEach(Array(tabs.enumerated()), id: \.element.id) { index, tab in
+                                        tabCard(tab.displayTitle, isSelected: index == safeIndex) { preview(for: tab) }
+                                            .id(tab.id)
                                     }
                                 }
-                                .clipped()
+                                .padding(.horizontal, 3)
                             }
-                            tabCard("New Tab", isSelected: selectedTab == nil) {
-                                newTabPreview
+                            .scrollIndicators(.hidden)
+                            .scrollClipDisabled()
+                            .padding(.vertical, 6)
+                            .frame(width: scrollWidth)
+                            .onChange(of: selectedTab?.id, initial: true) { _, id in
+                                guard let id else { return }
+                                withAnimation(reduceMotion ? nil : .spring(response: 0.22, dampingFraction: 0.88)) {
+                                    scroll.scrollTo(id, anchor: .center)
+                                }
                             }
+                            .clipped()
                         }
                         .padding(.horizontal, padding)
 
-                        VStack(spacing: 2) {
-                            Text(selectedTitle)
-                                .font(.system(size: 13, weight: .semibold))
-                                .lineLimit(1)
-                            Text(selectedTab == nil ? "Release to open" : selectedTab?.page.url?.host() ?? "Start Page")
-                                .font(.system(size: 11))
-                                .foregroundStyle(.secondary)
-                                .lineLimit(1)
+                        if let selectedTab {
+                            VStack(spacing: 2) {
+                                Text(selectedTab.displayTitle)
+                                    .font(.system(size: 13, weight: .semibold))
+                                    .lineLimit(1)
+                                Text(selectedTab.page.url?.host() ?? "Start Page")
+                                    .font(.system(size: 11))
+                                    .foregroundStyle(.secondary)
+                                    .lineLimit(1)
+                            }
+                            .padding(.horizontal, 20)
+                            .frame(maxWidth: scrollWidth)
                         }
-                        .padding(.horizontal, 20)
-                        .frame(maxWidth: scrollWidth + cardWidth)
                     }
                     .padding(.vertical, 14)
-                    .frame(width: scrollWidth + cardWidth + gap + padding * 2)
+                    .frame(width: scrollWidth + padding * 2)
                 }
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -109,48 +105,6 @@ struct TabSwitcherOverlay: View {
         }
         .scaleEffect(isSelected && !reduceMotion ? 1.03 : 1)
         .animation(reduceMotion ? nil : .spring(response: 0.22, dampingFraction: 0.85), value: isSelected)
-    }
-
-    private var newTabPreview: some View {
-        ZStack {
-            if let homepageThumbnail {
-                Image(platformImage: homepageThumbnail)
-                    .resizable()
-                    .scaledToFill()
-                    .overlay { Color.black.opacity(0.22) }
-            } else {
-                startPageGradient
-                VStack(alignment: .leading, spacing: 4) {
-                    Text("Bookmarks").font(.system(size: 8, weight: .semibold))
-                    LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 4), count: 3), spacing: 4) {
-                        ForEach(Array(bookmarks.prefix(6))) { bookmark in
-                            Label(bookmark.title, systemImage: "globe")
-                                .font(.system(size: 5, weight: .medium))
-                                .lineLimit(1)
-                                .frame(maxWidth: .infinity, alignment: .leading)
-                                .padding(3)
-                                .background(.white.opacity(0.11), in: .rect(cornerRadius: 3))
-                        }
-                    }
-                    Spacer(minLength: 0)
-                }
-                .padding(10)
-                .foregroundStyle(.white.opacity(0.65))
-            }
-            if reduceTransparency || contrast == .increased {
-                plusMark.background(.black.opacity(0.86), in: Circle())
-            } else {
-                plusMark.glassEffect(.regular.tint(.black.opacity(0.28)), in: .circle)
-            }
-        }
-    }
-
-    private var plusMark: some View {
-        Image(systemName: "plus")
-            .font(.system(size: 20, weight: .semibold))
-            .foregroundStyle(.white)
-            .frame(width: 40, height: 40)
-            .accessibilityHidden(true)
     }
 
     private var startPageGradient: some View {

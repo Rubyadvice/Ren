@@ -8,6 +8,9 @@ enum WebPerformanceBoost {
     private static var cachedRuleList: WKContentRuleList?
     private static var compileTask: Task<WKContentRuleList?, Never>?
 
+    /// Synchronously returns the compiled tracker rule list if already prepared in memory.
+    static var preparedTrackerRuleList: WKContentRuleList? { cachedRuleList }
+
     static var asyncImageDecodeScript: WKUserScript {
         WKUserScript(
             source: asyncImageDecodeSource,
@@ -15,6 +18,11 @@ enum WebPerformanceBoost {
             forMainFrameOnly: false,
             in: world
         )
+    }
+
+    static func prewarmTrackerRuleList() {
+        guard cachedRuleList == nil, compileTask == nil else { return }
+        _ = Task { _ = await trackerRuleList() }
     }
 
     static func trackerRuleList() async -> WKContentRuleList? {

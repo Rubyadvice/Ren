@@ -89,8 +89,19 @@ struct IOSTabGridSheet: View {
     let onClose: (BrowserTab) -> Void
     let onNewTab: () -> Void
     @Environment(\.dismiss) private var dismiss
+    @State private var gridHeight: CGFloat = 0
 
     private let columns = [GridItem(.adaptive(minimum: 152), spacing: 14)]
+
+    private var estimatedHeight: CGFloat {
+        let rows = max(1, (session.tabs.count + 1) / 2)
+        return CGFloat(rows) * 168 + 86
+    }
+
+    private var sheetDetent: PresentationDetent {
+        let fitted = gridHeight > 0 ? gridHeight + 64 : estimatedHeight
+        return fitted > 680 ? .large : .height(max(220, fitted))
+    }
 
     var body: some View {
         NavigationStack {
@@ -122,7 +133,11 @@ struct IOSTabGridSheet: View {
                     }
                 }
                 .padding(16)
+                .onGeometryChange(for: CGFloat.self, of: \.size.height) { height in
+                    if height > 0 { gridHeight = height }
+                }
             }
+            .scrollBounceBehavior(.basedOnSize)
             .navigationTitle("\(session.tabs.count) \(session.tabs.count == 1 ? "Tab" : "Tabs")")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
@@ -137,6 +152,9 @@ struct IOSTabGridSheet: View {
                 }
             }
         }
+        .presentationDetents([sheetDetent])
+        .presentationDragIndicator(.visible)
+        .presentationCornerRadius(28)
     }
 }
 

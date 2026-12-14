@@ -23,6 +23,9 @@ final class BrowserLibrary {
     var trackerBlockingEnabled: Bool {
         didSet { defaults.set(trackerBlockingEnabled, forKey: "trackerBlockingEnabled") }
     }
+    var globalPrivacyControlEnabled: Bool {
+        didSet { defaults.set(globalPrivacyControlEnabled, forKey: "globalPrivacyControlEnabled") }
+    }
     #if os(macOS)
     var tabSwipe: TabSwipeSettings {
         didSet { defaults.set(try? JSONEncoder().encode(tabSwipe), forKey: "tabSwipe") }
@@ -54,6 +57,7 @@ final class BrowserLibrary {
         crispType = storedCrispType
         scrollBoostEnabled = defaults.object(forKey: "scrollBoostEnabled") as? Bool ?? true
         trackerBlockingEnabled = defaults.object(forKey: "trackerBlockingEnabled") as? Bool ?? true
+        globalPrivacyControlEnabled = defaults.object(forKey: "globalPrivacyControlEnabled") as? Bool ?? true
         #if os(macOS)
         tabSwipe = defaults.data(forKey: "tabSwipe").flatMap { try? JSONDecoder().decode(TabSwipeSettings.self, from: $0) }
             ?? TabSwipeSettings()

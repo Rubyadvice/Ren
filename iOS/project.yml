@@ -49,6 +49,8 @@ targets:
         group: Shared
       - path: ../Sources/WebPerformanceBoost.swift
         group: Shared
+      - path: ../Sources/MinimizingTabFlightView.swift
+        group: Shared
       - path: ../Resources/Start.html
         group: Shared
         buildPhase: resources

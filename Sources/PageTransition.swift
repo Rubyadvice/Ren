@@ -16,6 +16,8 @@ final class PageTransition: WebPage.NavigationDeciding {
     var viewport: CGRect = .zero
     weak var page: WebPage?
     var onOpenNewTab: ((URL, Bool) -> Void)?
+    var beforeNavigation: (() async -> Void)?
+    var globalPrivacyControlEnabled = true
     private var preparation = UUID()
     private var commitTimeout: Task<Void, Never>?
     private var reveal: Task<Void, Never>?
@@ -30,11 +32,20 @@ final class PageTransition: WebPage.NavigationDeciding {
 
     func decidePolicy(for action: WebPage.NavigationAction,
                       preferences: inout WebPage.NavigationPreferences) async -> WKNavigationActionPolicy {
+        if #available(macOS 27.0, iOS 27.0, *) {
+            preferences.isGlobalPrivacyControlEnabled = globalPrivacyControlEnabled
+        }
+        preferences.preferredHTTPSNavigationPolicy = .automaticFallbackToHTTP
+
         if action.target == nil, !action.shouldPerformDownload,
            let destination = action.request.url,
            ["http", "https"].contains(destination.scheme?.lowercased() ?? "") {
             onOpenNewTab?(destination, true)
             return .cancel
+        }
+
+        if let scheme = action.request.url?.scheme?.lowercased(), scheme == "http" || scheme == "https" {
+            await beforeNavigation?()
         }
 
         guard let page, action.target?.isMainFrame == true, !action.shouldPerformDownload,

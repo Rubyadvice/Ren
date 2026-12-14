@@ -20,6 +20,10 @@ struct IOSBrowserView: View {
     @State private var tabSwitcher: IOSTabSwitcherState?
     @State private var showingTabGrid = false
     @State private var showingSettings = false
+    @State private var viewportSize: CGSize = .zero
+    @State private var tabsButtonFrame: CGRect = .zero
+    @State private var minimizingFlight: MinimizingTabFlight?
+    @State private var minimizeTask: Task<Void, Never>?
     @FocusState private var editingAddress: Bool
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
@@ -52,6 +56,11 @@ struct IOSBrowserView: View {
                 }
             }
             .overlay {
+                if let minimizingFlight {
+                    MinimizingTabFlightView(flight: minimizingFlight, contrast: contrast)
+                }
+            }
+            .overlay {
                 if let tabSwitcher, session.tabs.count > 1, tab.page.fullscreenState == .notInFullscreen {
                     IOSTabSwitcherOverlay(
                         tabs: session.tabs,
@@ -60,6 +69,8 @@ struct IOSBrowserView: View {
                     .transition(.opacity.combined(with: .scale(scale: reduceMotion ? 1 : 0.96)))
                 }
             }
+            .coordinateSpace(name: "browserViewport")
+            .onGeometryChange(for: CGSize.self, of: \.size) { viewportSize = $0 }
             .sensoryFeedback(.selection, trigger: clampedSwitcherIndex) { previous, current in
                 previous != nil && current != nil && previous != current
             }
@@ -67,6 +78,7 @@ struct IOSBrowserView: View {
             .onChange(of: session.library.crispType) { session.updateCrispType() }
             .onChange(of: session.library.scrollBoostEnabled) { session.updatePerformanceSettings() }
             .onChange(of: session.library.trackerBlockingEnabled) { session.updatePerformanceSettings() }
+            .onChange(of: session.library.globalPrivacyControlEnabled) { session.updatePerformanceSettings() }
             .onChange(of: tab.id) {
                 address = tab.address
                 editingAddress = false
@@ -181,6 +193,16 @@ struct IOSBrowserView: View {
                     .zIndex(2)
             }
         }
+        .simultaneousGesture(
+            MagnifyGesture()
+                .onEnded { value in
+                    guard !tab.isOnStartPage,
+                          tab.page.fullscreenState == .notInFullscreen,
+                          tabSwitcher == nil,
+                          value.magnification < 0.65 else { return }
+                    minimizeActiveTab()
+                }
+        )
         .animation(cover == nil ? fade : nil, value: cover == nil)
     }
 
@@ -317,7 +339,12 @@ struct IOSBrowserView: View {
                         .contentShape(.rect)
                 }
                 .buttonStyle(.plain)
+                .onGeometryChange(for: CGRect.self, of: { $0.frame(in: .named("browserViewport")) }) { frame in
+                    if !frame.isEmpty { tabsButtonFrame = frame }
+                }
                 .accessibilityLabel("\(session.tabs.count) open tabs")
+
+                iconButton("plus", "New Tab", width: 30, action: openNewTab)
 
                 toolbarMenu(for: tab)
             }
@@ -369,8 +396,13 @@ struct IOSBrowserView: View {
                         .contentShape(.rect)
                 }
                 .buttonStyle(.plain)
+                .onGeometryChange(for: CGRect.self, of: { $0.frame(in: .named("browserViewport")) }) { frame in
+                    if !frame.isEmpty { tabsButtonFrame = frame }
+                }
                 .accessibilityLabel("\(session.tabs.count) open tabs")
             }
+
+            iconButton("plus", "New Tab", width: 28, action: openNewTab)
 
             toolbarMenu(for: tab)
         }
@@ -453,6 +485,82 @@ struct IOSBrowserView: View {
         animateControls {
             session.newTab()
             toolbarExpanded = true
+        }
+    }
+
+    private func minimizeActiveTab() {
+        let target = session.active
+        guard !target.isOnStartPage else { return }
+        minimizeTask?.cancel()
+
+        guard !reduceMotion, viewportSize.width > 0, viewportSize.height > 0 else {
+            animateControls {
+                session.minimizeToTabBar(target)
+                toolbarExpanded = true
+            }
+            return
+        }
+
+        let size = viewportSize
+        let startScale: CGFloat = 0.86
+        let startRect = CGRect(
+            x: (size.width * (1 - startScale)) / 2,
+            y: (size.height * (1 - startScale)) / 2,
+            width: size.width * startScale,
+            height: size.height * startScale
+        )
+        let representation = WebPage.ExportedContentConfiguration.image(
+            region: .rect(CGRect(origin: .zero, size: size)),
+            snapshotWidth: min(640, size.width),
+            afterScreenUpdates: false
+        )
+
+        minimizeTask = Task {
+            let snapshot: PlatformImage?
+            if let data = try? await target.page.exported(as: representation),
+               let image = PlatformImage.fromData(data) {
+                snapshot = image
+            } else {
+                snapshot = target.thumbnail
+            }
+            guard !Task.isCancelled, session.active === target, !target.isOnStartPage else { return }
+
+            minimizingFlight = MinimizingTabFlight(
+                tabID: target.id,
+                title: target.displayTitle,
+                image: snapshot,
+                startRect: startRect,
+                startCornerRadius: 20,
+                tileCornerRadius: 10
+            )
+            session.minimizeToTabBar(target)
+            animateControls { toolbarExpanded = true }
+
+            await Task.yield()
+            let fallbackRect = CGRect(x: size.width - 96, y: size.height - 48, width: 34, height: 34)
+            launchMinimizeFlight(for: target.id, to: tabsButtonFrame.isEmpty ? fallbackRect : tabsButtonFrame)
+
+            try? await Task.sleep(for: .milliseconds(700))
+            guard !Task.isCancelled else { return }
+            if minimizingFlight?.tabID == target.id {
+                minimizingFlight = nil
+            }
+        }
+    }
+
+    private func launchMinimizeFlight(for tabID: UUID, to frame: CGRect) {
+        guard let flight = minimizingFlight, flight.tabID == tabID, !flight.landed else { return }
+        withAnimation(.spring(duration: 0.44, bounce: 0.14)) {
+            minimizingFlight?.targetRect = frame
+            minimizingFlight?.landed = true
+        }
+        minimizeTask?.cancel()
+        minimizeTask = Task {
+            try? await Task.sleep(for: .milliseconds(480))
+            guard !Task.isCancelled else { return }
+            if minimizingFlight?.tabID == tabID {
+                minimizingFlight = nil
+            }
         }
     }
 

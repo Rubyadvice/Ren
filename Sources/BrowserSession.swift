@@ -20,6 +20,8 @@ final class BrowserTab: Identifiable {
     private var crispType: CrispType
     private var scrollBoostEnabled: Bool
     private var trackerBlockingEnabled: Bool
+    private var globalPrivacyControlEnabled: Bool
+    private var attachedTrackerRules: WKContentRuleList?
     private var typographyUpdate: Task<Void, Never>?
     private var thumbnailUpdate: Task<Void, Never>?
     private var trackerRuleUpdate: Task<Void, Never>?
@@ -28,12 +30,18 @@ final class BrowserTab: Identifiable {
     init(
         crispType: CrispType = CrispType(),
         scrollBoostEnabled: Bool = true,
-        trackerBlockingEnabled: Bool = true
+        trackerBlockingEnabled: Bool = true,
+        globalPrivacyControlEnabled: Bool = true
     ) {
         self.crispType = crispType
         self.scrollBoostEnabled = scrollBoostEnabled
         self.trackerBlockingEnabled = trackerBlockingEnabled
+        self.globalPrivacyControlEnabled = globalPrivacyControlEnabled
         var configuration = WebPage.Configuration()
+        if #available(macOS 27.0, iOS 27.0, *) {
+            configuration.defaultNavigationPreferences.isGlobalPrivacyControlEnabled = globalPrivacyControlEnabled
+        }
+        configuration.defaultNavigationPreferences.preferredHTTPSNavigationPolicy = .automaticFallbackToHTTP
         // Keep WebKit's platform identity and add Safari compatibility tokens.
         let hostVersion = ProcessInfo.processInfo.operatingSystemVersion
         #if os(macOS)
@@ -48,8 +56,16 @@ final class BrowserTab: Identifiable {
             "Version/\(hostVersion.majorVersion).\(hostVersion.minorVersion) Mobile/15E148 Safari/604.1"
         #endif
         pageScripts = configuration.userContentController
+        if trackerBlockingEnabled, let prepared = WebPerformanceBoost.preparedTrackerRuleList {
+            pageScripts.add(prepared)
+            attachedTrackerRules = prepared
+        }
+        transition.globalPrivacyControlEnabled = globalPrivacyControlEnabled
         page = WebPage(configuration: configuration, navigationDecider: transition)
         transition.page = page
+        transition.beforeNavigation = { [weak self] in
+            await self?.ensureTrackerRulesAttached()
+        }
         #if os(macOS)
         pageScripts.add(ModifiedLinkClicks(transition: transition), contentWorld: ModifiedLinkClicks.world,
                         name: ModifiedLinkClicks.name)
@@ -133,7 +149,7 @@ final class BrowserTab: Identifiable {
         applyCrispType()
     }
 
-    func setPerformanceSettings(scrollBoost: Bool, trackerBlocking: Bool) {
+    func setPerformanceSettings(scrollBoost: Bool, trackerBlocking: Bool, globalPrivacyControl: Bool) {
         if scrollBoostEnabled != scrollBoost {
             scrollBoostEnabled = scrollBoost
             configurePageScripts()
@@ -141,6 +157,10 @@ final class BrowserTab: Identifiable {
         if trackerBlockingEnabled != trackerBlocking {
             trackerBlockingEnabled = trackerBlocking
             configureTrackerBlocking()
+        }
+        if globalPrivacyControlEnabled != globalPrivacyControl {
+            globalPrivacyControlEnabled = globalPrivacyControl
+            transition.globalPrivacyControlEnabled = globalPrivacyControl
         }
     }
 
@@ -165,13 +185,36 @@ final class BrowserTab: Identifiable {
 
     private func configureTrackerBlocking() {
         trackerRuleUpdate?.cancel()
-        pageScripts.removeAllContentRuleLists()
-        guard trackerBlockingEnabled else { return }
-        trackerRuleUpdate = Task { [weak self] in
-            guard let rules = await WebPerformanceBoost.trackerRuleList(),
-                  let self, !Task.isCancelled, trackerBlockingEnabled else { return }
-            pageScripts.add(rules)
+        trackerRuleUpdate = nil
+        if !trackerBlockingEnabled {
+            if let attachedTrackerRules {
+                pageScripts.remove(attachedTrackerRules)
+                self.attachedTrackerRules = nil
+            }
+            return
         }
+        guard attachedTrackerRules == nil else { return }
+        if let prepared = WebPerformanceBoost.preparedTrackerRuleList {
+            pageScripts.add(prepared)
+            attachedTrackerRules = prepared
+            return
+        }
+        trackerRuleUpdate = Task { [weak self] in
+            await self?.ensureTrackerRulesAttached()
+        }
+    }
+
+    func ensureTrackerRulesAttached() async {
+        guard trackerBlockingEnabled, attachedTrackerRules == nil else { return }
+        if let prepared = WebPerformanceBoost.preparedTrackerRuleList {
+            pageScripts.add(prepared)
+            attachedTrackerRules = prepared
+            return
+        }
+        guard let rules = await WebPerformanceBoost.trackerRuleList(),
+              trackerBlockingEnabled, attachedTrackerRules == nil else { return }
+        pageScripts.add(rules)
+        attachedTrackerRules = rules
     }
 
     private func applyCrispType() {
@@ -368,10 +411,14 @@ final class BrowserSession {
 
     init(library: BrowserLibrary) {
         self.library = library
+        if library.trackerBlockingEnabled {
+            WebPerformanceBoost.prewarmTrackerRuleList()
+        }
         let first = BrowserTab(
             crispType: library.crispType,
             scrollBoostEnabled: library.scrollBoostEnabled,
-            trackerBlockingEnabled: library.trackerBlockingEnabled
+            trackerBlockingEnabled: library.trackerBlockingEnabled,
+            globalPrivacyControlEnabled: library.globalPrivacyControlEnabled
         )
         active = first
         tabs = [first]
@@ -391,7 +438,8 @@ final class BrowserSession {
         let tab = BrowserTab(
             crispType: library.crispType,
             scrollBoostEnabled: library.scrollBoostEnabled,
-            trackerBlockingEnabled: library.trackerBlockingEnabled
+            trackerBlockingEnabled: library.trackerBlockingEnabled,
+            globalPrivacyControlEnabled: library.globalPrivacyControlEnabled
         )
         wireTab(tab)
         return tab
@@ -468,11 +516,32 @@ final class BrowserSession {
     }
 
     func updatePerformanceSettings() {
+        if library.trackerBlockingEnabled {
+            WebPerformanceBoost.prewarmTrackerRuleList()
+        }
         for tab in tabs {
             tab.setPerformanceSettings(
                 scrollBoost: library.scrollBoostEnabled,
-                trackerBlocking: library.trackerBlockingEnabled
+                trackerBlocking: library.trackerBlockingEnabled,
+                globalPrivacyControl: library.globalPrivacyControlEnabled
             )
+        }
+    }
+
+    /// Keeps `tab` open in the tab bar and switches the view to a Start Page tab.
+    func minimizeToTabBar(_ tab: BrowserTab) {
+        guard !tab.isOnStartPage,
+              tabs.contains(where: { $0 === tab }) else { return }
+        tab.transition.clear()
+        if let existingStart = tabs.first(where: { $0.isOnStartPage }) {
+            active = existingStart
+        } else {
+            let startTab = makeTab()
+            tabs.append(startTab)
+            active = startTab
+            #if !os(macOS)
+            startTab.showStartPage()
+            #endif
         }
     }
 

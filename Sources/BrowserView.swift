@@ -9,7 +9,7 @@ private struct AddressFocusRequest: Equatable {
 }
 
 private struct TabSwitcherState: Equatable {
-    let anchorIndex: Int
+    var anchorIndex: Int
     var offset: Int
 }
 
@@ -22,7 +22,13 @@ struct BrowserView: View {
     @State private var toolbarAnchor = FloatingToolbarLayout.bottomCenter
     @State private var requestedAddressFocus: AddressFocusRequest?
     @State private var tabSwitcher: TabSwitcherState?
+    @State private var pinchProgress: CGFloat = 0
+    @State private var viewportSize: CGSize = .zero
+    @State private var tabBarFrames: [UUID: CGRect] = [:]
+    @State private var minimizingFlight: MinimizingTabFlight?
+    @State private var minimizeTask: Task<Void, Never>?
     @FocusState private var editingTabID: UUID?
+    @Environment(\.dismiss) private var dismiss
     @Environment(\.controlActiveState) private var controlActiveState
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
@@ -56,16 +62,21 @@ struct BrowserView: View {
                 if showsControls && tab.page.fullscreenState == .notInFullscreen { floatingToolbar }
             }
             .overlay {
-                if let tabSwitcher, tab.page.fullscreenState == .notInFullscreen {
+                if let minimizingFlight {
+                    MinimizingTabFlightView(flight: minimizingFlight, contrast: contrast)
+                }
+            }
+            .overlay {
+                if let tabSwitcher, session.tabs.count > 1, tab.page.fullscreenState == .notInFullscreen {
                     TabSwitcherOverlay(
                         tabs: session.tabs,
-                        selectedIndex: tabSwitcher.anchorIndex + tabSwitcher.offset,
-                        homepageThumbnail: session.homepageThumbnail,
-                        bookmarks: session.library.bookmarks
+                        selectedIndex: tabSwitcher.anchorIndex + tabSwitcher.offset
                     )
                     .transition(.opacity.combined(with: .scale(scale: reduceMotion ? 1 : 0.96)))
                 }
             }
+            .coordinateSpace(name: "browserViewport")
+            .onGeometryChange(for: CGSize.self, of: \.size) { viewportSize = $0 }
             .ignoresSafeArea(.container, edges: .top)
             .frame(minWidth: 660, minHeight: 420)
             .navigationTitle(tab.displayTitle)
@@ -74,6 +85,7 @@ struct BrowserView: View {
             .onChange(of: session.library.crispType) { session.updateCrispType() }
             .onChange(of: session.library.scrollBoostEnabled) { session.updatePerformanceSettings() }
             .onChange(of: session.library.trackerBlockingEnabled) { session.updatePerformanceSettings() }
+            .onChange(of: session.library.globalPrivacyControlEnabled) { session.updatePerformanceSettings() }
             // Scroll start/stop is read inside this modifier so it never re-runs the whole window body.
             .modifier(ToolbarHoverTask(session: session, pointer: pointerOverToolbar) { await updateToolbarHover() })
             .onChange(of: tab.page.fullscreenState) {
@@ -113,9 +125,25 @@ struct BrowserView: View {
             .background { BrowserShortcutMonitor(actions: actions).allowsHitTesting(false) }
             .background {
                 TabSwipeMonitor(settings: session.library.tabSwipe,
-                                available: tab.page.fullscreenState == .notInFullscreen,
+                                available: session.tabs.count > 1 && tab.page.fullscreenState == .notInFullscreen,
                                 onScrolling: scrollingChanged, onEvent: handleTabSwipe)
                     .accessibilityHidden(true)
+            }
+            .background {
+                PinchMinimizeMonitor(
+                    enabled: !tab.isOnStartPage && tab.page.fullscreenState == .notInFullscreen && tabSwitcher == nil,
+                    onProgress: { progress in
+                        if progress == 0 {
+                            animateControls { pinchProgress = 0 }
+                        } else {
+                            pinchProgress = progress
+                        }
+                    },
+                    onMinimize: {
+                        minimizeActiveTab()
+                    }
+                )
+                .accessibilityHidden(true)
             }
             .focusedSceneValue(\.browserActions, actions)
     }
@@ -128,13 +156,19 @@ struct BrowserView: View {
         let fade: Animation? = reduceMotion ? nil : .easeOut(duration: 0.24)
 
         return ZStack {
-            if showsStartPage {
-                StartPageView(library: session.library, openBookmark: tab.visit) { url in
-                    session.openInNewTab(url, activate: false)
-                }
-                    .transition(.asymmetric(insertion: .identity, removal: .opacity))
+            if showsStartPage || pinchProgress > 0 {
+                StartPageView(
+                    library: session.library,
+                    openBookmark: tab.visit,
+                    openBookmarkInBackground: { url in
+                        session.openInNewTab(url, activate: false)
+                    }
+                )
+                .transition(.asymmetric(insertion: .identity, removal: .opacity))
             }
             PageWebView(tab: tab, session: session, collapsible: collapsible, onCollapse: collapseToolbar)
+                .clipShape(.rect(cornerRadius: reduceMotion ? 0 : pinchProgress * 18))
+                .scaleEffect(reduceMotion ? 1 : 1 - pinchProgress * 0.14)
                 .opacity(showsStartPage ? 0 : 1)
                 .allowsHitTesting(!showsStartPage && cover == nil)
                 .accessibilityHidden(showsStartPage || cover != nil)
@@ -167,7 +201,7 @@ struct BrowserView: View {
             toggleToolbarExpansion: toggle,
             recenterToolbar: recenterToolbar,
             newTab: openTab,
-            closeTab: { close(tab) },
+            closeTab: { closeActiveOrSwitcherTab(tab) },
             nextTab: session.tabs.count > 1 ? { cycleTab(forward: true) } : nil,
             previousTab: session.tabs.count > 1 ? { cycleTab(forward: false) } : nil,
             reload: { tab.reloadOrStop() },
@@ -189,6 +223,7 @@ struct BrowserView: View {
             contrast: contrast,
             onPointerChange: { pointerOverToolbar = $0 },
             onExitCommand: collapseToolbar,
+            onNewTab: openTab,
             onGripTap: tabStripPinned ? recenterToolbar : toggleToolbarExpansion
         ) {
             navigationControls
@@ -270,33 +305,36 @@ struct BrowserView: View {
     }
 
     private var tabStrip: some View {
-        HStack(spacing: 2) {
-            GeometryReader { viewport in
-                let spacing: CGFloat = 4
-                let widths = tabWidths(in: viewport.size.width, spacing: spacing)
-                ScrollViewReader { scroll in
-                    ScrollView(.horizontal) {
-                        HStack(spacing: spacing) {
-                            ForEach(session.tabs) { tab in
-                                let isActive = tab === session.active
-                                tabItem(tab, isActive: isActive)
-                                    .frame(width: isActive ? widths.active : widths.inactive)
-                                    .background {
-                                        Capsule().fill(isActive ? activeTabTint : .primary.opacity(0.06))
-                                    }
-                                    .id(tab.id)
-                            }
+        GeometryReader { viewport in
+            let spacing: CGFloat = 4
+            let widths = tabWidths(in: viewport.size.width, spacing: spacing)
+            ScrollViewReader { scroll in
+                ScrollView(.horizontal) {
+                    HStack(spacing: spacing) {
+                        ForEach(session.tabs) { tab in
+                            let isActive = tab === session.active
+                            tabItem(tab, isActive: isActive)
+                                .frame(width: isActive ? widths.active : widths.inactive)
+                                .background {
+                                    Capsule().fill(isActive ? activeTabTint : .primary.opacity(0.06))
+                                }
+                                .opacity(minimizingFlight?.tabID == tab.id ? 0 : 1)
+                                .onGeometryChange(for: CGRect.self, of: { $0.frame(in: .named("browserViewport")) }) { frame in
+                                    guard !frame.isEmpty else { return }
+                                    tabBarFrames[tab.id] = frame
+                                    launchMinimizeFlight(for: tab.id, to: frame)
+                                }
+                                .id(tab.id)
                         }
-                        .padding(.horizontal, spacing)
-                        .frame(height: viewport.size.height)
                     }
-                    .scrollIndicators(.hidden)
-                    .onChange(of: session.active.id, initial: true) { _, id in
-                        animateControls { scroll.scrollTo(id) }
-                    }
+                    .padding(.horizontal, spacing)
+                    .frame(height: viewport.size.height)
+                }
+                .scrollIndicators(.hidden)
+                .onChange(of: session.active.id, initial: true) { _, id in
+                    animateControls { scroll.scrollTo(id) }
                 }
             }
-            iconButton("plus", "New Tab", action: openTab)
         }
     }
 
@@ -449,11 +487,7 @@ struct BrowserView: View {
                 tabSwitcher = nil
             }
             guard !session.tabs.isEmpty else { return }
-            let targetIndex = min(max(anchor + offset, 0), session.tabs.count)
-            if targetIndex == session.tabs.count {
-                openTab()
-                return
-            }
+            let targetIndex = min(max(anchor + offset, 0), session.tabs.count - 1)
             let targetTab = session.tabs[targetIndex]
             if targetTab !== session.active {
                 showTabs { session.select(targetTab) }
@@ -539,7 +573,114 @@ struct BrowserView: View {
     }
 
     private func close(_ tab: BrowserTab) {
+        if session.tabs.count <= 1 {
+            tab.close()
+            dismiss()
+            return
+        }
         animateControls { session.close(tab) }
+    }
+
+    private func closeActiveOrSwitcherTab(_ activeTab: BrowserTab) {
+        guard let switcher = tabSwitcher else {
+            close(activeTab)
+            return
+        }
+        guard !session.tabs.isEmpty else { return }
+        let selectedIndex = min(max(switcher.anchorIndex + switcher.offset, 0), session.tabs.count - 1)
+        let previousCount = session.tabs.count
+        let target = session.tabs[selectedIndex]
+        animateControls {
+            session.close(target)
+            if previousCount <= 2 {
+                tabSwitcher = nil
+            } else if selectedIndex >= session.tabs.count {
+                tabSwitcher?.anchorIndex = max(0, switcher.anchorIndex - 1)
+            }
+        }
+    }
+
+    private func minimizeActiveTab() {
+        let target = session.active
+        guard !target.isOnStartPage else { return }
+        minimizeTask?.cancel()
+
+        guard !reduceMotion, viewportSize.width > 0, viewportSize.height > 0 else {
+            pinchProgress = 0
+            showTabs { session.minimizeToTabBar(target) }
+            return
+        }
+
+        let size = viewportSize
+        let startScale = max(0.78, 1 - pinchProgress * 0.14)
+        let startRect = CGRect(
+            x: (size.width * (1 - startScale)) / 2,
+            y: (size.height * (1 - startScale)) / 2,
+            width: size.width * startScale,
+            height: size.height * startScale
+        )
+        let startRadius = max(14, pinchProgress * 18)
+        let representation = WebPage.ExportedContentConfiguration.image(
+            region: .rect(CGRect(origin: .zero, size: size)),
+            snapshotWidth: min(720, size.width),
+            afterScreenUpdates: false
+        )
+
+        minimizeTask = Task {
+            let snapshot: PlatformImage?
+            if let data = try? await target.page.exported(as: representation),
+               let image = PlatformImage.fromData(data) {
+                snapshot = image
+            } else {
+                snapshot = target.thumbnail
+            }
+            guard !Task.isCancelled, session.active === target, !target.isOnStartPage else { return }
+
+            minimizingFlight = MinimizingTabFlight(
+                tabID: target.id,
+                title: target.displayTitle,
+                image: snapshot,
+                startRect: startRect,
+                startCornerRadius: startRadius,
+                tileCornerRadius: 14
+            )
+            pinchProgress = 0
+            editingTabID = nil
+            requestedAddressFocus = nil
+            session.minimizeToTabBar(target)
+            animateControls {
+                showsControls = true
+                toolbarExpanded = true
+            }
+
+            // Wait one layout tick for the expanded tab bar to report the inactive tab pill's frame.
+            await Task.yield()
+            if let frame = tabBarFrames[target.id] {
+                launchMinimizeFlight(for: target.id, to: frame)
+            }
+
+            try? await Task.sleep(for: .milliseconds(700))
+            guard !Task.isCancelled else { return }
+            if minimizingFlight?.tabID == target.id {
+                minimizingFlight = nil
+            }
+        }
+    }
+
+    private func launchMinimizeFlight(for tabID: UUID, to frame: CGRect) {
+        guard let flight = minimizingFlight, flight.tabID == tabID, !flight.landed else { return }
+        withAnimation(.spring(duration: 0.44, bounce: 0.14)) {
+            minimizingFlight?.targetRect = frame
+            minimizingFlight?.landed = true
+        }
+        minimizeTask?.cancel()
+        minimizeTask = Task {
+            try? await Task.sleep(for: .milliseconds(480))
+            guard !Task.isCancelled else { return }
+            if minimizingFlight?.tabID == tabID {
+                minimizingFlight = nil
+            }
+        }
     }
 
     private func bookmark(_ tab: BrowserTab) {
@@ -561,6 +702,7 @@ private struct DraggableFloatingToolbar<Expanded: View, Compact: View>: View {
     let contrast: ColorSchemeContrast
     let onPointerChange: (Bool) -> Void
     let onExitCommand: () -> Void
+    let onNewTab: () -> Void
     let onGripTap: () -> Void
     @ViewBuilder let expandedContent: () -> Expanded
     @ViewBuilder let compactContent: () -> Compact
@@ -576,12 +718,21 @@ private struct DraggableFloatingToolbar<Expanded: View, Compact: View>: View {
             let layout = FloatingToolbarLayout(viewport: viewport.size, expanded: showsExpanded)
             let center = layout.center(for: anchor, translation: translation)
             surface {
-                HStack(spacing: 4) {
+                HStack(spacing: 2) {
                     if showsExpanded {
                         expandedContent()
                     } else {
                         compactContent()
                     }
+                    Button(action: onNewTab) {
+                        Image(systemName: "plus")
+                            .font(.system(size: 13, weight: .semibold))
+                            .frame(width: 28, height: 30)
+                            .contentShape(.rect)
+                    }
+                    .buttonStyle(.plain)
+                    .help("New Tab")
+                    .accessibilityLabel("New Tab")
                     grip(layout)
                 }
                 .padding(.horizontal, 7)
