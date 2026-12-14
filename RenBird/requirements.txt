@@ -1,0 +1,5 @@
+bpy==4.5.10
+numpy==1.26.4
+pillow==13.0.0
+usd-core==26.11
+materialx==1.39.6

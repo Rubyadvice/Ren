@@ -13,6 +13,7 @@ struct IOSStartPageView: View {
     @State private var showingBookmarksManager = false
     @State private var managerHapticTick = 0
     @State private var tileFrames: [String: CGRect] = [:]
+    @State private var viewportTileFrames: [String: CGRect] = [:]
     @State private var draggingID: String?
     @State private var frozenSlotFrames: [CGRect] = []
     @State private var dragSlotIndex: Int = 0
@@ -96,11 +97,24 @@ struct IOSStartPageView: View {
                 .frame(maxWidth: 680, alignment: .leading)
                 .padding(.horizontal, 20)
                 .padding(.top, 36)
-                .padding(.bottom, 78)
+                .padding(.bottom, 84)
                 .frame(maxWidth: .infinity, minHeight: viewport.size.height, alignment: .bottom)
             }
             .scrollDisabled(draggingID != nil)
             .defaultScrollAnchor(.bottom)
+            .overlay {
+                if library.renBirdEnabled {
+                    RenBirdStageOverlay(
+                        soundEnabled: library.renBirdSoundEnabled,
+                        usesSkyBackground: usesSkyBackground,
+                        weatherScene: library.weatherSkyScene,
+                        viewportSize: viewport.size,
+                        perches: perchTargets(in: viewport.size),
+                        draggedTileID: draggingID
+                    )
+                }
+            }
+            .coordinateSpace(name: "iosStartPageViewport")
         }
         .background {
             if usesSkyBackground {
@@ -298,6 +312,10 @@ struct IOSStartPageView: View {
             guard !frame.isEmpty, draggingID == nil else { return }
             tileFrames[bookmark.id] = frame
         }
+        .onGeometryChange(for: CGRect.self, of: { $0.frame(in: .named("iosStartPageViewport")) }) { frame in
+            guard !frame.isEmpty, draggingID == nil else { return }
+            viewportTileFrames[bookmark.id] = frame
+        }
         .scaleEffect(isDragging && !reduceMotion ? 1.04 : 1)
         .shadow(color: isDragging ? .black.opacity(0.22) : .clear, radius: isDragging ? 12 : 0, y: isDragging ? 5 : 0)
         .offset(offset)
@@ -317,6 +335,28 @@ struct IOSStartPageView: View {
                 library.removeBookmark(bookmark)
             }
         }
+    }
+
+    private func perchTargets(in size: CGSize) -> [RenBirdPerchTarget] {
+        guard size.width > 120, size.height > 120 else { return [] }
+        // iOS floating toolbar sits 10pt above safe area bottom with height 50pt -> top rim at height - 60.
+        let toolbarTopY = size.height - 60
+        let midX = size.width / 2
+        var targets: [RenBirdPerchTarget] = [
+            RenBirdPerchTarget(id: "toolbar:center", point: CGPoint(x: midX, y: toolbarTopY)),
+            RenBirdPerchTarget(id: "toolbar:left", point: CGPoint(x: max(64, midX - 60), y: toolbarTopY)),
+            RenBirdPerchTarget(id: "toolbar:right", point: CGPoint(x: min(size.width - 64, midX + 60), y: toolbarTopY)),
+        ]
+        let visibleTiles = viewportTileFrames
+            .filter { _, frame in
+                frame.minY >= 86 && frame.minY <= toolbarTopY - 36 &&
+                frame.midX >= 52 && frame.midX <= size.width - 52
+            }
+            .sorted { $0.key < $1.key }
+        for (id, frame) in visibleTiles.prefix(10) {
+            targets.append(RenBirdPerchTarget(id: "tile:\(id)", point: CGPoint(x: frame.midX, y: frame.minY)))
+        }
+        return targets
     }
 
     @ViewBuilder

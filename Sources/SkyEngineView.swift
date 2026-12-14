@@ -161,7 +161,10 @@ final class SkyMetalView: MTKView {
     private let inFlight = DispatchSemaphore(value: 3)
 
     /// Steady 60 while the sky has focus; 30 while another window or app is in front.
-    private var targetFramesPerSecond: Int { hasFocus ? renderer.preferredFramesPerSecond : 30 }
+    /// Also 30 under Turbo Mode when the device is hot or in Low Power Mode.
+    private var targetFramesPerSecond: Int {
+        hasFocus && !TurboPower.shared.reduceEffects ? renderer.preferredFramesPerSecond : 30
+    }
 
     init(gpu: SkyGPU) {
         renderer = SkyRenderer(gpu: gpu)
@@ -178,6 +181,12 @@ final class SkyMetalView: MTKView {
         isUserInteractionEnabled = false
         #endif
         observeApp()
+        for name in [ProcessInfo.thermalStateDidChangeNotification, .NSProcessInfoPowerStateDidChange] {
+            observers.append(NotificationCenter.default.addObserver(forName: name, object: nil, queue: .main) { [weak self] _ in
+                // TurboPower refreshes on the same notification; read it on the next turn.
+                DispatchQueue.main.async { MainActor.assumeIsolated { self?.updatePacing() } }
+            })
+        }
         updatePacing()
     }
 

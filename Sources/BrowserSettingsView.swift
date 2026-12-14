@@ -1,6 +1,9 @@
 import AppKit
 import SwiftUI
 import UniformTypeIdentifiers
+#if canImport(RenBird)
+import RenBird
+#endif
 
 struct BrowserSettingsView: View {
     @Bindable var library: BrowserLibrary
@@ -15,6 +18,7 @@ struct BrowserSettingsView: View {
     @State private var customListName = ""
     @State private var customListURL = ""
     @State private var customListError: String?
+    @State private var showingBirdShowcase = false
 
     var body: some View {
         TabView {
@@ -27,6 +31,20 @@ struct BrowserSettingsView: View {
         .onAppear { homepageInput = library.homepage?.absoluteString ?? "" }
         .fileImporter(isPresented: $importing, allowedContentTypes: [.html, .propertyList, .json]) { result in
             Task { await importBookmarks(result) }
+        }
+        .sheet(isPresented: $showingBirdShowcase) {
+            VStack(spacing: 0) {
+                HStack {
+                    Text("Ren Bird")
+                        .font(.headline)
+                    Spacer()
+                    Button("Done") { showingBirdShowcase = false }
+                }
+                .padding(.horizontal, 16)
+                .padding(.top, 14)
+                BirdShowcaseView()
+            }
+            .frame(width: 440, height: 560)
         }
     }
 
@@ -51,6 +69,11 @@ struct BrowserSettingsView: View {
                     }
                     Toggle("Sky debug HUD", isOn: Bindable(SkyEnvironment.shared).hudVisible)
                 }
+                Toggle("Ren Bird companion on Start Page", isOn: $library.renBirdEnabled)
+                if library.renBirdEnabled {
+                    Toggle("Chirp sound when tapping Ren Bird", isOn: $library.renBirdSoundEnabled)
+                }
+                Button("Preview Ren Bird…") { showingBirdShowcase = true }
             } header: {
                 Text("Appearance")
             }
@@ -117,7 +140,13 @@ struct BrowserSettingsView: View {
                 Toggle("Block heavy ad & tracker scripts", isOn: $library.trackerBlockingEnabled)
                 Toggle("Block cookie & donation popups", isOn: $library.popupBlockingEnabled)
                 Toggle("Auto-dismiss promo banners & popups", isOn: $library.autoDismissBannersEnabled)
+                Toggle("Turbo Mode (Smooth scrolling on social feeds)", isOn: $library.turboModeEnabled)
                 Toggle("Async image decoding (Smooth Scroll)", isOn: $library.scrollBoostEnabled)
+                Toggle("120 Hz page rendering (Experimental)", isOn: $library.highRefreshRateEnabled)
+                    .disabled(!HighRefreshRate.isAvailable)
+                Text(HighRefreshRate.footnote)
+                    .font(.callout)
+                    .foregroundStyle(.secondary)
                 Text("ShadowShield stays invisible while typing and pops up only to block accidental personal data leaks or strip EXIF metadata from uploaded photos.")
                     .font(.callout)
                     .foregroundStyle(.secondary)

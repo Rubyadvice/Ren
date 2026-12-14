@@ -10,7 +10,7 @@ struct AddressLoadingGlow: View {
     var body: some View {
         ZStack {
             if visible {
-                if reduceMotion || reduceTransparency || contrast == .increased {
+                if reduceMotion || reduceTransparency || contrast == .increased || TurboPower.shared.reduceEffects {
                     Capsule().fill(Color.accentColor).frame(height: 2)
                 } else {
                     TimelineView(.animation(minimumInterval: 1.0 / 30)) { timeline in

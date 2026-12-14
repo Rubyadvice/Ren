@@ -22,6 +22,8 @@ struct IOSBrowserView: View {
     @State private var showingTabGrid = false
     @State private var showingSettings = false
     @State private var showingFindBar = false
+    @State private var showingWebRenBird = false
+    @State private var webRenPerches: [RenBirdPerchTarget] = []
     @State private var findQuery = ""
     @State private var findCurrent = 0
     @State private var findTotal = 0
@@ -59,6 +61,33 @@ struct IOSBrowserView: View {
         let tab = session.active
         let base = pageContent(for: tab)
             .id(tab.id)
+            .overlay {
+                if showingWebRenBird && !tab.isOnStartPage && tab.page.fullscreenState == .notInFullscreen {
+                    RenBirdStageOverlay(
+                        soundEnabled: session.library.renBirdSoundEnabled,
+                        usesSkyBackground: false,
+                        weatherScene: session.library.weatherSkyScene,
+                        viewportSize: viewportSize,
+                        perches: webRenPerches,
+                        draggedTileID: nil,
+                        roamIntervalRange: 60...240,
+                        preferNonToolbarInitial: true,
+                        onRefreshPerches: {
+                            let refreshed = await RenBirdWebPerches.scan(
+                                page: tab.page,
+                                viewportSize: viewportSize,
+                                toolbarTopY: viewportSize.height - 60
+                            )
+                            webRenPerches = refreshed
+                            return refreshed
+                        },
+                        onPerchChanged: { perchID in
+                            RenBirdWebPerches.setTrackedElement(perchID: perchID, on: tab.page, turbo: false)
+                        }
+                    )
+                    .id(tab.id)
+                }
+            }
             .overlay {
                 if tab.page.fullscreenState == .notInFullscreen {
                     floatingToolbarOverlay(for: tab)
@@ -116,6 +145,7 @@ struct IOSBrowserView: View {
             .onChange(of: session.library.adaptiveDarkModeEnabled) { session.updateAdaptiveDarkMode(systemIsDark: colorScheme == .dark) }
             .onChange(of: session.library.crispType) { session.updateCrispType() }
             .onChange(of: session.library.scrollBoostEnabled) { session.updatePerformanceSettings() }
+            .onChange(of: session.library.turboModeEnabled) { session.updatePerformanceSettings() }
             .onChange(of: session.library.trackerBlockingEnabled) { session.updatePerformanceSettings() }
             .onChange(of: session.library.popupBlockingEnabled) { session.updatePerformanceSettings() }
             .onChange(of: session.library.autoDismissBannersEnabled) { session.updatePerformanceSettings() }
@@ -209,6 +239,7 @@ struct IOSBrowserView: View {
                     WebViewTuning(
                         zoomPercent: tab.zoomPercent,
                         isStartPage: tab.isOnStartPage,
+                        highRefreshRate: session.library.highRefreshRateEnabled,
                         bottomObscuredInset: (toolbarHidden || toolbarAtTop || tab.page.fullscreenState != .notInFullscreen) ? 0 : 64
                     )
                     .allowsHitTesting(false)
@@ -606,6 +637,9 @@ struct IOSBrowserView: View {
                 Button("Find on Page…", systemImage: "doc.text.magnifyingglass") {
                     openIOSFindBar()
                 }
+                Button(showingWebRenBird ? "Dismiss Ren" : "Ren", systemImage: "bird") {
+                    toggleIOSWebRenBird(for: tab)
+                }
             }
 
             Button {
@@ -729,6 +763,24 @@ struct IOSBrowserView: View {
         Task { @MainActor in
             await Task.yield()
             findFocused = true
+        }
+    }
+
+    private func toggleIOSWebRenBird(for tab: BrowserTab) {
+        if showingWebRenBird {
+            showingWebRenBird = false
+            webRenPerches = []
+            return
+        }
+        guard !tab.isOnStartPage, viewportSize.width > 0, viewportSize.height > 0 else { return }
+        Task { @MainActor in
+            let perches = await RenBirdWebPerches.scan(
+                page: tab.page,
+                viewportSize: viewportSize,
+                toolbarTopY: viewportSize.height - 60
+            )
+            webRenPerches = perches
+            showingWebRenBird = true
         }
     }
 

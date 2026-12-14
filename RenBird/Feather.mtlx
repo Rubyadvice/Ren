@@ -1,0 +1,22 @@
+<?xml version="1.0"?>
+<materialx version="1.39">
+  <image name="Atlas" type="color3">
+    <input name="file" type="filename" value="Vane.png" colorspace="srgb_texture" />
+  </image>
+  <standard_surface name="Vane" type="surfaceshader">
+    <input name="base" type="float" value="0.93"/>
+    <input name="base_color" type="color3" nodename="Atlas"/>
+    <input name="specular" type="float" value="0.28"/>
+    <input name="specular_roughness" type="float" value="0.56"/>
+    <input name="specular_anisotropy" type="float" value="0.71"/>
+    <input name="sheen" type="float" value="0.32"/>
+    <input name="sheen_color" type="color3" value="1, 0.55, 0.32"/>
+    <input name="sheen_roughness" type="float" value="0.58"/>
+    <input name="subsurface" type="float" value="0.09"/>
+    <input name="subsurface_color" type="color3" value="1, 0.29, 0.085"/>
+    <input name="subsurface_radius" type="color3" value="0.0008, 0.00033, 0.00012"/>
+  </standard_surface>
+  <surfacematerial name="Feather" type="material">
+    <input name="surfaceshader" type="surfaceshader" nodename="Vane"/>
+  </surfacematerial>
+</materialx>

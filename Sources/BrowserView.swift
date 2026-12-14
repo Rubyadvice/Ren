@@ -32,6 +32,8 @@ struct BrowserView: View {
     @State private var splitRatio: CGFloat = 0.5
     @State private var showingTabOverview = false
     @State private var showingFindBar = false
+    @State private var showingWebRenBird = false
+    @State private var webRenPerches: [RenBirdPerchTarget] = []
     @State private var findQuery = ""
     @State private var findCurrent = 0
     @State private var findTotal = 0
@@ -115,6 +117,37 @@ struct BrowserView: View {
                 }
             }
             .overlay {
+                if showingWebRenBird && !tab.isOnStartPage && tab.page.fullscreenState == .notInFullscreen {
+                    RenBirdStageOverlay(
+                        soundEnabled: session.library.renBirdSoundEnabled,
+                        usesSkyBackground: false,
+                        weatherScene: session.library.weatherSkyScene,
+                        viewportSize: viewportSize,
+                        perches: webRenPerches,
+                        draggedTileID: nil,
+                        roamIntervalRange: 60...240,
+                        preferNonToolbarInitial: true,
+                        onRefreshPerches: {
+                            let refreshed = await RenBirdWebPerches.scan(
+                                page: tab.page,
+                                viewportSize: viewportSize,
+                                toolbarTopY: viewportSize.height - 16 - FloatingToolbarLayout.height
+                            )
+                            webRenPerches = refreshed
+                            return refreshed
+                        },
+                        onPerchChanged: { perchID in
+                            RenBirdWebPerches.setTrackedElement(
+                                perchID: perchID, on: tab.page, turbo: session.library.turboModeEnabled)
+                        }
+                    )
+                    .id(tab.id)
+                    // Turbo Mode: hide the bird during scrolling so it needs no per-frame updates.
+                    .opacity(session.library.turboModeEnabled && session.isScrolling ? 0 : 1)
+                    .animation(.easeOut(duration: 0.18), value: session.isScrolling)
+                }
+            }
+            .overlay {
                 if showsControls && tab.page.fullscreenState == .notInFullscreen { floatingToolbar }
             }
             .overlay {
@@ -146,6 +179,7 @@ struct BrowserView: View {
             .onChange(of: session.library.adaptiveDarkModeEnabled) { session.updateAdaptiveDarkMode(systemIsDark: colorScheme == .dark) }
             .onChange(of: session.library.crispType) { session.updateCrispType() }
             .onChange(of: session.library.scrollBoostEnabled) { session.updatePerformanceSettings() }
+            .onChange(of: session.library.turboModeEnabled) { session.updatePerformanceSettings() }
             .onChange(of: session.library.trackerBlockingEnabled) { session.updatePerformanceSettings() }
             .onChange(of: session.library.popupBlockingEnabled) { session.updatePerformanceSettings() }
             .onChange(of: session.library.autoDismissBannersEnabled) { session.updatePerformanceSettings() }
@@ -407,6 +441,7 @@ struct BrowserView: View {
             canBookmark: canBookmark,
             canUsePageTools: canUsePageTools,
             isReaderMode: tab.isReaderMode,
+            showingWebRenBird: showingWebRenBird,
             zoomPercent: tab.zoomPercent,
             adaptiveDarkMode: session.library.adaptiveDarkModeEnabled,
             shieldHost: tab.page.url?.host(),
@@ -443,6 +478,7 @@ struct BrowserView: View {
             onZoomOut: { tab.setZoom(tab.zoomPercent - 10) },
             onResetZoom: { tab.setZoom(100) },
             onToggleAdaptiveDarkMode: { session.library.adaptiveDarkModeEnabled.toggle() },
+            onToggleWebRenBird: { toggleWebRenBird(for: tab) },
             onRecenter: recenterToolbar,
             onToggleExpansion: toggleToolbarExpansion
         ) {
@@ -1080,6 +1116,24 @@ struct BrowserView: View {
         }
     }
 
+    private func toggleWebRenBird(for tab: BrowserTab) {
+        if showingWebRenBird {
+            showingWebRenBird = false
+            webRenPerches = []
+            return
+        }
+        guard !tab.isOnStartPage, viewportSize.width > 0, viewportSize.height > 0 else { return }
+        Task { @MainActor in
+            let perches = await RenBirdWebPerches.scan(
+                page: tab.page,
+                viewportSize: viewportSize,
+                toolbarTopY: viewportSize.height - 16 - FloatingToolbarLayout.height
+            )
+            webRenPerches = perches
+            showingWebRenBird = true
+        }
+    }
+
     private func closeFindBar(for tab: BrowserTab) {
         tab.clearFind()
         findFocused = false
@@ -1226,6 +1280,7 @@ private struct DraggableFloatingToolbar<Expanded: View, Compact: View>: View {
     let canBookmark: Bool
     let canUsePageTools: Bool
     let isReaderMode: Bool
+    let showingWebRenBird: Bool
     let zoomPercent: Int
     let adaptiveDarkMode: Bool
     let shieldHost: String?
@@ -1250,6 +1305,7 @@ private struct DraggableFloatingToolbar<Expanded: View, Compact: View>: View {
     let onZoomOut: () -> Void
     let onResetZoom: () -> Void
     let onToggleAdaptiveDarkMode: () -> Void
+    let onToggleWebRenBird: () -> Void
     let onRecenter: () -> Void
     let onToggleExpansion: () -> Void
     @ViewBuilder let expandedContent: () -> Expanded
@@ -1441,6 +1497,12 @@ private struct DraggableFloatingToolbar<Expanded: View, Compact: View>: View {
                             shortcut: adaptiveDarkMode ? "On" : "Off") {
                         onToggleAdaptiveDarkMode()
                     }
+                    menuRow(showingWebRenBird ? "Dismiss Ren" : "Ren",
+                            systemImage: "bird",
+                            disabled: !canUsePageTools) {
+                        showingEllipsisMenu = false
+                        onToggleWebRenBird()
+                    }
                     menuRow(isSplitView ? "Exit Split View" : "Split View",
                             systemImage: "rectangle.split.2x1") {
                         showingEllipsisMenu = false
@@ -1526,7 +1588,11 @@ private struct PageWebView: View {
         let watchOffset = collapsible && !session.isScrolling && !tab.page.isLoading
         WebView(tab.page)
             .background {
-                WebViewTuning(zoomPercent: tab.zoomPercent, isStartPage: tab.isOnStartPage)
+                WebViewTuning(
+                    zoomPercent: tab.zoomPercent,
+                    isStartPage: tab.isOnStartPage,
+                    highRefreshRate: session.library.highRefreshRateEnabled
+                )
                     .allowsHitTesting(false)
                     .accessibilityHidden(true)
             }

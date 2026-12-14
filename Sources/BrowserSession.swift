@@ -2,6 +2,7 @@ import Foundation
 import ImageIO
 import Observation
 import WebKit
+import OSLog
 
 @MainActor
 @Observable
@@ -21,6 +22,7 @@ final class BrowserTab: Identifiable {
     private let crispTypeWorld = WKContentWorld.world(name: "Ren CrispType")
     private var crispType: CrispType
     private var scrollBoostEnabled: Bool
+    private var turboModeEnabled: Bool
     private var trackerBlockingEnabled: Bool
     private var popupBlockingEnabled: Bool
     private var autoDismissBannersEnabled: Bool
@@ -37,6 +39,7 @@ final class BrowserTab: Identifiable {
     init(
         crispType: CrispType = CrispType(),
         scrollBoostEnabled: Bool = true,
+        turboModeEnabled: Bool = true,
         trackerBlockingEnabled: Bool = true,
         popupBlockingEnabled: Bool = true,
         autoDismissBannersEnabled: Bool = true,
@@ -45,6 +48,7 @@ final class BrowserTab: Identifiable {
     ) {
         self.crispType = crispType
         self.scrollBoostEnabled = scrollBoostEnabled
+        self.turboModeEnabled = turboModeEnabled
         self.trackerBlockingEnabled = trackerBlockingEnabled
         self.popupBlockingEnabled = popupBlockingEnabled
         self.autoDismissBannersEnabled = autoDismissBannersEnabled
@@ -94,6 +98,11 @@ final class BrowserTab: Identifiable {
                         contentWorld: ShieldEngine.world, name: ShieldEngine.telemetryMessageName)
         pageScripts.add(SponsorBlockMessageHandler(page: page),
                         contentWorld: SponsorBlock.world, name: SponsorBlock.messageName)
+        pageScripts.add(RenBirdPerchTrackHandler(),
+                        contentWorld: RenBirdWebPerches.world, name: RenBirdWebPerches.trackMessageName)
+        if ScrollProbe.isEnabled {
+            pageScripts.add(ScrollProbeHandler(), contentWorld: ScrollProbe.world, name: ScrollProbe.messageName)
+        }
         configurePageScripts()
         configureTrackerBlocking()
         navigationObserver = Task { [weak self, page] in
@@ -257,6 +266,7 @@ final class BrowserTab: Identifiable {
 
     func setPerformanceSettings(
         scrollBoost: Bool,
+        turboMode: Bool,
         trackerBlocking: Bool,
         popupBlocking: Bool,
         autoDismissBanners: Bool,
@@ -267,6 +277,12 @@ final class BrowserTab: Identifiable {
         if scrollBoostEnabled != scrollBoost {
             scrollBoostEnabled = scrollBoost
             scriptsChanged = true
+        }
+        if turboModeEnabled != turboMode {
+            turboModeEnabled = turboMode
+            scriptsChanged = true
+            // Re-run Adaptive Dark Mode so the open page switches between the Turbo and classic paths.
+            applyAdaptiveDarkMode(active: owner?.effectiveAdaptiveDarkMode ?? false)
         }
         if popupBlockingEnabled != popupBlocking {
             popupBlockingEnabled = popupBlocking
@@ -297,8 +313,14 @@ final class BrowserTab: Identifiable {
     private func configurePageScripts() {
         pageScripts.removeAllUserScripts()
         pageScripts.addUserScript(ModifiedLinkClicks.script)
+        if ScrollProbe.isEnabled {
+            pageScripts.addUserScript(ScrollProbe.userScript)
+        }
         if scrollBoostEnabled {
             pageScripts.addUserScript(WebPerformanceBoost.asyncImageDecodeScript)
+        }
+        if turboModeEnabled {
+            pageScripts.addUserScript(TurboMode.userScript)
         }
         if popupBlockingEnabled {
             pageScripts.addUserScript(WebPerformanceBoost.popupDismissScript)
@@ -420,7 +442,7 @@ final class BrowserTab: Identifiable {
             guard let self else { return }
             _ = try? await page.callJavaScript(
                 AdaptiveDarkMode.applyScript,
-                arguments: ["active": active],
+                arguments: ["active": active, "turbo": turboModeEnabled],
                 contentWorld: AdaptiveDarkMode.world
             )
         }
@@ -466,7 +488,10 @@ final class BrowserTab: Identifiable {
             }
             guard let self, !Task.isCancelled, owner?.isScrolling != true,
                   !page.isLoading, !isOnStartPage, let sourceURL = page.url else { return }
-            guard let data = try? await page.exported(as: representation), !Task.isCancelled else { return }
+            let exportSignpost = ScrollProbe.signposter.beginInterval("PreviewExport")
+            let exported = try? await page.exported(as: representation)
+            ScrollProbe.signposter.endInterval("PreviewExport", exportSignpost)
+            guard let data = exported, !Task.isCancelled else { return }
             let cgImage = await Task.detached(priority: .utility) {
                 Self.downscaledThumbnail(from: data, maxPixelSize: 360)
             }.value
@@ -546,6 +571,7 @@ final class BrowserTab: Identifiable {
     }
 
     func visit(_ url: URL) {
+        if isOnStartPage { RenBirdEventHub.shared.notify(.navigatingAway) }
         runNavigation { page.load(url) }
     }
 
@@ -728,9 +754,17 @@ final class BrowserSession {
         eventMask: [.warning, .critical], queue: .main)
     #endif
 
+    @ObservationIgnored private var scrollSignpost: OSSignpostIntervalState?
+
     func setScrolling(_ moving: Bool) {
         guard moving != isScrolling else { return }
         isScrolling = moving
+        if moving {
+            scrollSignpost = ScrollProbe.signposter.beginInterval("Scrolling")
+        } else if let scrollSignpost {
+            ScrollProbe.signposter.endInterval("Scrolling", scrollSignpost)
+            self.scrollSignpost = nil
+        }
         if moving {
             for tab in tabs { tab.suspendThumbnail() }
         } else {
@@ -749,6 +783,7 @@ final class BrowserSession {
     init(library: BrowserLibrary) {
         self.library = library
         ShieldEngine.shared.startIfNeeded()
+        TurboPower.shared.turboEnabled = library.turboModeEnabled
         if library.trackerBlockingEnabled {
             WebPerformanceBoost.prewarmTrackerRuleList()
         }
@@ -758,6 +793,7 @@ final class BrowserSession {
         let first = BrowserTab(
             crispType: library.crispType,
             scrollBoostEnabled: library.scrollBoostEnabled,
+            turboModeEnabled: library.turboModeEnabled,
             trackerBlockingEnabled: library.trackerBlockingEnabled,
             popupBlockingEnabled: library.popupBlockingEnabled,
             autoDismissBannersEnabled: library.autoDismissBannersEnabled,
@@ -782,6 +818,7 @@ final class BrowserSession {
         let tab = BrowserTab(
             crispType: library.crispType,
             scrollBoostEnabled: library.scrollBoostEnabled,
+            turboModeEnabled: library.turboModeEnabled,
             trackerBlockingEnabled: library.trackerBlockingEnabled,
             popupBlockingEnabled: library.popupBlockingEnabled,
             autoDismissBannersEnabled: library.autoDismissBannersEnabled,
@@ -944,6 +981,7 @@ final class BrowserSession {
     }
 
     func updatePerformanceSettings() {
+        TurboPower.shared.turboEnabled = library.turboModeEnabled
         if library.trackerBlockingEnabled {
             WebPerformanceBoost.prewarmTrackerRuleList()
         }
@@ -953,6 +991,7 @@ final class BrowserSession {
         for tab in tabs {
             tab.setPerformanceSettings(
                 scrollBoost: library.scrollBoostEnabled,
+                turboMode: library.turboModeEnabled,
                 trackerBlocking: library.trackerBlockingEnabled,
                 popupBlocking: library.popupBlockingEnabled,
                 autoDismissBanners: library.autoDismissBannersEnabled,
@@ -981,6 +1020,7 @@ final class BrowserSession {
         guard !tab.isOnStartPage,
               tabs.contains(where: { $0 === tab }) else { return }
         tab.transition.clear()
+        RenBirdEventHub.shared.notify(.minimizedToStartPage)
         if let existingStart = tabs.first(where: { $0.isOnStartPage }) {
             active = existingStart
         } else {

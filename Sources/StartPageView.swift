@@ -17,6 +17,7 @@ struct StartPageView: View {
     @State private var hoveredHeader: String?
     @State private var hoveredTileID: String?
     @State private var tileFrames: [String: CGRect] = [:]
+    @State private var viewportTileFrames: [String: CGRect] = [:]
     @State private var draggingID: String?
     @State private var draggingFolder: String?
     @State private var frozenSlotFrames: [CGRect] = []
@@ -112,10 +113,34 @@ struct StartPageView: View {
                 .frame(maxWidth: 780, alignment: .leading)
                 .padding(.horizontal, 36)
                 .padding(.top, 56)
-                .padding(.bottom, FloatingToolbarLayout.height + 30)
+                .padding(.bottom, FloatingToolbarLayout.height + 34)
                 .frame(maxWidth: .infinity, minHeight: viewport.size.height, alignment: .bottom)
             }
             .defaultScrollAnchor(.bottom)
+            .overlay {
+                if library.renBirdEnabled {
+                    RenBirdStageOverlay(
+                        soundEnabled: library.renBirdSoundEnabled,
+                        usesSkyBackground: usesSkyBackground,
+                        weatherScene: library.weatherSkyScene,
+                        viewportSize: viewport.size,
+                        perches: perchTargets(in: viewport.size),
+                        draggedTileID: draggingID
+                    )
+                }
+            }
+            .coordinateSpace(name: "startPageViewport")
+            .onContinuousHover { phase in
+                guard library.renBirdEnabled else { return }
+                switch phase {
+                case .active(let location):
+                    let nx = (location.x / max(1, viewport.size.width)) * 2 - 1
+                    let ny = (location.y / max(1, viewport.size.height)) * 2 - 1
+                    RenBirdEventHub.shared.normalizedGaze = CGPoint(x: nx, y: ny)
+                case .ended:
+                    RenBirdEventHub.shared.normalizedGaze = nil
+                }
+            }
         }
         .background {
             if usesSkyBackground {
@@ -286,6 +311,10 @@ struct StartPageView: View {
             guard !frame.isEmpty, draggingID == nil else { return }
             tileFrames[bookmark.id] = frame
         }
+        .onGeometryChange(for: CGRect.self, of: { $0.frame(in: .named("startPageViewport")) }) { frame in
+            guard !frame.isEmpty, draggingID == nil else { return }
+            viewportTileFrames[bookmark.id] = frame
+        }
         .scaleEffect(isDragging && !reduceMotion ? 1.04 : 1)
         .shadow(color: isDragging ? .black.opacity(0.24) : .clear, radius: isDragging ? 14 : 0, y: isDragging ? 6 : 0)
         .offset(offset)
@@ -322,6 +351,12 @@ struct StartPageView: View {
                     }
                     guard draggingID == bookmark.id else { return }
                     dragLocation = value.location
+                    if library.renBirdEnabled {
+                        RenBirdEventHub.shared.normalizedGaze = CGPoint(
+                            x: max(-1, min(1, (value.location.x / 390) - 1)),
+                            y: max(-1, min(1, (value.location.y / 300) - 1))
+                        )
+                    }
                     let probePoint = CGPoint(
                         x: value.location.x - dragGrabOffset.width,
                         y: value.location.y - dragGrabOffset.height
@@ -354,6 +389,29 @@ struct StartPageView: View {
             Divider()
             Button("Remove Bookmark", role: .destructive) { library.removeBookmark(bookmark) }
         }
+    }
+
+    private func perchTargets(in size: CGSize) -> [RenBirdPerchTarget] {
+        guard size.width > 120, size.height > 120 else { return [] }
+        // Floating toolbar sits 16pt above the bottom with height 44pt -> top rim is at height - 60.
+        let toolbarTopY = size.height - 16 - FloatingToolbarLayout.height
+        let midX = size.width / 2
+        var targets: [RenBirdPerchTarget] = [
+            RenBirdPerchTarget(id: "toolbar:center", point: CGPoint(x: midX, y: toolbarTopY)),
+            RenBirdPerchTarget(id: "toolbar:left", point: CGPoint(x: max(80, midX - 74), y: toolbarTopY)),
+            RenBirdPerchTarget(id: "toolbar:right", point: CGPoint(x: min(size.width - 80, midX + 74), y: toolbarTopY)),
+        ]
+        // Add visible bookmark tile top rims as additional UI perches.
+        let visibleTiles = viewportTileFrames
+            .filter { _, frame in
+                frame.minY >= 86 && frame.minY <= toolbarTopY - 36 &&
+                frame.midX >= 60 && frame.midX <= size.width - 60
+            }
+            .sorted { $0.key < $1.key }
+        for (id, frame) in visibleTiles.prefix(12) {
+            targets.append(RenBirdPerchTarget(id: "tile:\(id)", point: CGPoint(x: frame.midX, y: frame.minY)))
+        }
+        return targets
     }
 
     @ViewBuilder

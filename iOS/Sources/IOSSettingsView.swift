@@ -1,5 +1,8 @@
 import SwiftUI
 import UniformTypeIdentifiers
+#if canImport(RenBird)
+import RenBird
+#endif
 
 struct IOSSettingsView: View {
     @Bindable var library: BrowserLibrary
@@ -11,6 +14,7 @@ struct IOSSettingsView: View {
     @State private var importStatus: String?
     @State private var homepageError: String?
     @State private var importError: String?
+    @State private var showingBirdShowcase = false
 
     var body: some View {
         NavigationStack {
@@ -32,6 +36,21 @@ struct IOSSettingsView: View {
             .onAppear { homepageInput = library.homepage?.absoluteString ?? "" }
             .fileImporter(isPresented: $importing, allowedContentTypes: [.html, .propertyList, .json]) { result in
                 Task { await importBookmarks(result) }
+            }
+            .sheet(isPresented: $showingBirdShowcase) {
+                NavigationStack {
+                    ScrollView {
+                        BirdShowcaseView()
+                    }
+                    .navigationTitle("Ren Bird")
+                    .navigationBarTitleDisplayMode(.inline)
+                    .toolbar {
+                        ToolbarItem(placement: .confirmationAction) {
+                            Button("Done") { showingBirdShowcase = false }
+                        }
+                    }
+                }
+                .preferredColorScheme(library.appearance.colorScheme)
             }
         }
         .preferredColorScheme(library.appearance.colorScheme)
@@ -57,6 +76,11 @@ struct IOSSettingsView: View {
                 }
                 Toggle("Sky debug HUD", isOn: Bindable(SkyEnvironment.shared).hudVisible)
             }
+            Toggle("Ren Bird companion on Start Page", isOn: $library.renBirdEnabled)
+            if library.renBirdEnabled {
+                Toggle("Chirp sound when tapping Ren Bird", isOn: $library.renBirdSoundEnabled)
+            }
+            Button("Preview Ren Bird…", systemImage: "bird") { showingBirdShowcase = true }
         }
     }
 
@@ -135,11 +159,14 @@ struct IOSSettingsView: View {
             Toggle("Block heavy ad & tracker scripts", isOn: $library.trackerBlockingEnabled)
             Toggle("Block cookie & donation popups", isOn: $library.popupBlockingEnabled)
             Toggle("Auto-dismiss promo banners & popups", isOn: $library.autoDismissBannersEnabled)
+            Toggle("Turbo Mode (Smooth scrolling on social feeds)", isOn: $library.turboModeEnabled)
             Toggle("Async image decoding (Smooth Scroll)", isOn: $library.scrollBoostEnabled)
+            Toggle("120 Hz page rendering (Experimental)", isOn: $library.highRefreshRateEnabled)
+                .disabled(!HighRefreshRate.isAvailable)
         } header: {
             Text("Privacy & Performance")
         } footer: {
-            Text("ShadowShield stays invisible while typing and pops up only to block accidental personal data leaks or strip EXIF metadata from uploaded photos.")
+            Text("ShadowShield stays invisible while typing and pops up only to block accidental personal data leaks or strip EXIF metadata from uploaded photos. " + HighRefreshRate.footnote)
         }
     }
 

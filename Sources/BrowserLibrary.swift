@@ -72,6 +72,13 @@ final class BrowserLibrary {
     var scrollBoostEnabled: Bool {
         didSet { defaults.set(scrollBoostEnabled, forKey: "scrollBoostEnabled") }
     }
+    var turboModeEnabled: Bool {
+        didSet { defaults.set(turboModeEnabled, forKey: "turboModeEnabled") }
+    }
+    /// Experimental: lets WebKit render pages at the display's full refresh rate (120 Hz on ProMotion).
+    var highRefreshRateEnabled: Bool {
+        didSet { defaults.set(highRefreshRateEnabled, forKey: "highRefreshRateEnabled") }
+    }
     var trackerBlockingEnabled: Bool {
         didSet { defaults.set(trackerBlockingEnabled, forKey: "trackerBlockingEnabled") }
     }
@@ -100,6 +107,12 @@ final class BrowserLibrary {
     }
     var adaptiveDarkModeEnabled: Bool {
         didSet { defaults.set(adaptiveDarkModeEnabled, forKey: "adaptiveDarkModeEnabled") }
+    }
+    var renBirdEnabled: Bool {
+        didSet { defaults.set(renBirdEnabled, forKey: "renBirdEnabled") }
+    }
+    var renBirdSoundEnabled: Bool {
+        didSet { defaults.set(renBirdSoundEnabled, forKey: "renBirdSoundEnabled") }
     }
     var weatherSkyScene: WeatherSkyScene {
         didSet { defaults.set(weatherSkyScene.rawValue, forKey: "weatherSkyScene") }
@@ -134,6 +147,8 @@ final class BrowserLibrary {
         }
         crispType = storedCrispType
         scrollBoostEnabled = defaults.object(forKey: "scrollBoostEnabled") as? Bool ?? true
+        turboModeEnabled = defaults.object(forKey: "turboModeEnabled") as? Bool ?? true
+        highRefreshRateEnabled = defaults.object(forKey: "highRefreshRateEnabled") as? Bool ?? false
         trackerBlockingEnabled = defaults.object(forKey: "trackerBlockingEnabled") as? Bool ?? true
         popupBlockingEnabled = defaults.object(forKey: "popupBlockingEnabled") as? Bool ?? true
         autoDismissBannersEnabled = defaults.object(forKey: "autoDismissBannersEnabled") as? Bool ?? true
@@ -143,6 +158,8 @@ final class BrowserLibrary {
         appearance = initialAppearance
         weatherSkyBackgroundEnabled = defaults.object(forKey: "weatherSkyBackgroundEnabled") as? Bool ?? false
         adaptiveDarkModeEnabled = defaults.object(forKey: "adaptiveDarkModeEnabled") as? Bool ?? true
+        renBirdEnabled = defaults.object(forKey: "renBirdEnabled") as? Bool ?? true
+        renBirdSoundEnabled = defaults.object(forKey: "renBirdSoundEnabled") as? Bool ?? true
         weatherSkyScene = defaults.string(forKey: "weatherSkyScene").flatMap(WeatherSkyScene.init(rawValue:)) ?? .clear
         #if canImport(AppKit)
         NSApp?.appearance = initialAppearance.nsAppearance
@@ -202,7 +219,10 @@ final class BrowserLibrary {
         guard let url = Self.webURL(url.absoluteString) else { return }
         let label = title.trimmingCharacters(in: .whitespacesAndNewlines)
         do {
-            _ = try add([Bookmark(title: label.isEmpty ? url.host() ?? url.absoluteString : label, url: url)])
+            let added = try add([Bookmark(title: label.isEmpty ? url.host() ?? url.absoluteString : label, url: url)])
+            if added > 0 {
+                RenBirdEventHub.shared.notify(.bookmarkSaved)
+            }
         } catch {
             bookmarkError = error.localizedDescription
         }

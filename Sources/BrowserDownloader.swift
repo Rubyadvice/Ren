@@ -53,6 +53,7 @@ final class BrowserDownloader {
 
                 if latest?.id == record.id {
                     latest = DownloadRecord(filename: destination.lastPathComponent, status: .completed(destination))
+                    RenBirdEventHub.shared.notify(.downloadCompleted)
                     scheduleAutoDismiss(for: latest?.id)
                 }
             } catch {
