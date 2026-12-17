@@ -65,6 +65,12 @@ struct IOSSettingsView: View {
             }
             .pickerStyle(.segmented)
             Toggle("Weather Sky start page background", isOn: $library.weatherSkyBackgroundEnabled)
+            Toggle("Category-colored bookmark icons", isOn: $library.categoryBookmarkIconsEnabled)
+            Picker("Site Bottom Toolbars", selection: $library.siteBottomBarBehavior) {
+                ForEach(SiteBottomBarBehavior.allCases, id: \.self) { mode in
+                    Text(mode.label).tag(mode)
+                }
+            }
             if library.weatherSkyBackgroundEnabled {
                 Picker("Weather", selection: $library.weatherSkyScene) {
                     ForEach(WeatherSkyScene.allCases) { scene in

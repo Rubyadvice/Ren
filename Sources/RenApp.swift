@@ -5,9 +5,10 @@ import SwiftUI
 struct RenApp: App {
     @State private var library = BrowserLibrary()
     @FocusedValue(\.browserActions) private var actions
+    @Environment(\.openWindow) private var openWindow
 
     var body: some Scene {
-        WindowGroup("Ren") {
+        WindowGroup("Ren", id: "browser") {
             BrowserView(library: library)
                 .preferredColorScheme(library.appearance.colorScheme)
                 .onAppear { NSApp?.appearance = library.appearance.nsAppearance }
@@ -16,9 +17,14 @@ struct RenApp: App {
         .defaultSize(width: 1100, height: 760)
         .commands {
             CommandGroup(after: .newItem) {
-                Button("New Tab") { actions?.newTab() }
-                    .keyboardShortcut("t")
-                    .disabled(actions == nil)
+                Button("New Tab") {
+                    if let actions {
+                        actions.newTab()
+                    } else {
+                        openWindow(id: "browser")
+                    }
+                }
+                .keyboardShortcut("t")
             }
             CommandGroup(replacing: .saveItem) {
                 Button(actions == nil ? "Close Window" : "Close Tab") {

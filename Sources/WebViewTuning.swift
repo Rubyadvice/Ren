@@ -94,24 +94,50 @@ struct WebViewTuning: UIViewRepresentable {
     let zoomPercent: Int
     let isStartPage: Bool
     var highRefreshRate: Bool = false
+    var includeTopSafeArea: Bool = true
+    var extraTopObscuredInset: CGFloat = 0
+    var includeBottomSafeArea: Bool = true
     var bottomObscuredInset: CGFloat = 0
+    var resetZoomTrigger: Int = 0
+    var onZoomScaleChanged: ((CGFloat) -> Void)? = nil
 
     func makeUIView(context: Context) -> BridgeView { BridgeView() }
 
     func updateUIView(_ view: BridgeView, context: Context) {
         view.targetZoom = isStartPage ? 1.0 : CGFloat(zoomPercent) / 100.0
         view.highRefreshRate = highRefreshRate
+        view.includeTopSafeArea = !isStartPage && includeTopSafeArea
+        view.extraTopObscuredInset = isStartPage ? 0 : extraTopObscuredInset
+        view.includeBottomSafeArea = !isStartPage && includeBottomSafeArea
         view.bottomObscuredInset = isStartPage ? 0 : bottomObscuredInset
+        view.onZoomScaleChanged = onZoomScaleChanged
+        if view.lastResetZoomTrigger != resetZoomTrigger {
+            view.lastResetZoomTrigger = resetZoomTrigger
+            view.pendingZoomReset = true
+        }
         view.applyIfReady()
     }
 
     final class BridgeView: UIView {
         var targetZoom: CGFloat = 1.0
+        var includeTopSafeArea = true
+        var extraTopObscuredInset: CGFloat = 0
+        var includeBottomSafeArea = true
         var bottomObscuredInset: CGFloat = 0
         var highRefreshRate = false
+        var lastResetZoomTrigger: Int = 0
+        var pendingZoomReset = false
+        var onZoomScaleChanged: ((CGFloat) -> Void)?
         private var appliedHighRefreshRate: Bool?
+        private var zoomObservation: NSKeyValueObservation?
         private weak var webView: WKWebView? {
-            didSet { if webView !== oldValue { appliedHighRefreshRate = nil } }
+            didSet {
+                if webView !== oldValue {
+                    appliedHighRefreshRate = nil
+                    zoomObservation?.invalidate()
+                    zoomObservation = nil
+                }
+            }
         }
         private var scheduledRetry = false
 
@@ -124,9 +150,23 @@ struct WebViewTuning: UIViewRepresentable {
         @available(*, unavailable)
         required init?(coder: NSCoder) { fatalError() }
 
+        deinit {
+            zoomObservation?.invalidate()
+        }
+
         override func didMoveToWindow() {
             super.didMoveToWindow()
             webView = nil
+            applyIfReady()
+        }
+
+        override func safeAreaInsetsDidChange() {
+            super.safeAreaInsetsDidChange()
+            applyIfReady()
+        }
+
+        override func layoutSubviews() {
+            super.layoutSubviews()
             applyIfReady()
         }
 
@@ -155,7 +195,10 @@ struct WebViewTuning: UIViewRepresentable {
             if wk.scrollView.contentInsetAdjustmentBehavior != .automatic {
                 wk.scrollView.contentInsetAdjustmentBehavior = .automatic
             }
-            let targetInsets = UIEdgeInsets(top: 0, left: 0, bottom: bottomObscuredInset, right: 0)
+            let windowSafe = window?.safeAreaInsets ?? wk.safeAreaInsets
+            let topInset = (includeTopSafeArea ? windowSafe.top : 0) + extraTopObscuredInset
+            let bottomInset = (includeBottomSafeArea ? windowSafe.bottom : 0) + bottomObscuredInset
+            let targetInsets = UIEdgeInsets(top: topInset, left: 0, bottom: bottomInset, right: 0)
             if wk.obscuredContentInsets != targetInsets {
                 wk.obscuredContentInsets = targetInsets
             }
@@ -165,6 +208,19 @@ struct WebViewTuning: UIViewRepresentable {
             if appliedHighRefreshRate != highRefreshRate {
                 appliedHighRefreshRate = highRefreshRate
                 HighRefreshRate.apply(highRefreshRate, to: wk.configuration.preferences)
+            }
+            if zoomObservation == nil {
+                zoomObservation = wk.scrollView.observe(\.zoomScale, options: [.initial, .new]) { [weak self] _, change in
+                    guard let scale = change.newValue else { return }
+                    Task { @MainActor [weak self] in
+                        self?.onZoomScaleChanged?(scale)
+                    }
+                }
+            }
+            if pendingZoomReset {
+                pendingZoomReset = false
+                let targetScale = max(1.0, wk.scrollView.minimumZoomScale)
+                wk.scrollView.setZoomScale(targetScale, animated: true)
             }
         }
 

@@ -8,6 +8,7 @@
 
 /* Begin PBXBuildFile section */
 		149C65B8531E85BC216C31E7 /* PlatformImage.swift in Sources */ = {isa = PBXBuildFile; fileRef = 693C9067D4A376C20B7D7821 /* PlatformImage.swift */; };
+		191C685BF93030A9ABBAB53A /* BookmarkCategoryStyle.swift in Sources */ = {isa = PBXBuildFile; fileRef = 2D3B927B35F9025B602CDC56 /* BookmarkCategoryStyle.swift */; };
 		1B4F9B5319CAD02837150BA6 /* ModifiedLinkClicks.swift in Sources */ = {isa = PBXBuildFile; fileRef = D31323354E675E740D69EAB4 /* ModifiedLinkClicks.swift */; };
 		1DF6716CE40FD503E3572DB9 /* ShieldModels.swift in Sources */ = {isa = PBXBuildFile; fileRef = 66E4720602819D5037044FE0 /* ShieldModels.swift */; };
 		1F2DC671974243123CDF8C13 /* RenIOSApp.swift in Sources */ = {isa = PBXBuildFile; fileRef = 91A3AD93BBCBC98F8A1861E6 /* RenIOSApp.swift */; };
@@ -55,6 +56,7 @@
 		0DEA426FAF15D26D7F64DA02 /* TurboMode.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = TurboMode.swift; path = ../Sources/TurboMode.swift; sourceTree = "<group>"; };
 		146A4BAD45D9311550630FD9 /* SkyWeatherParams.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = SkyWeatherParams.swift; path = ../Sources/SkyWeatherParams.swift; sourceTree = "<group>"; };
 		1F3424574B379937B029B40B /* IOSBrowserView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = IOSBrowserView.swift; sourceTree = "<group>"; };
+		2D3B927B35F9025B602CDC56 /* BookmarkCategoryStyle.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = BookmarkCategoryStyle.swift; path = ../Sources/BookmarkCategoryStyle.swift; sourceTree = "<group>"; };
 		3068081E0DC2FBB66850AA1E /* Assets.xcassets */ = {isa = PBXFileReference; lastKnownFileType = folder.assetcatalog; path = Assets.xcassets; sourceTree = "<group>"; };
 		3670F134EF10A76A453EEA8E /* WebViewTuning.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = WebViewTuning.swift; path = ../Sources/WebViewTuning.swift; sourceTree = "<group>"; };
 		3A3689CD45128487FCF1BE87 /* SponsorBlock.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = SponsorBlock.swift; path = ../Sources/Shield/SponsorBlock.swift; sourceTree = "<group>"; };
@@ -158,6 +160,7 @@
 			children = (
 				5BD552B325265729E3EE7931 /* AdaptiveDarkMode.swift */,
 				CD8816C2791FD50DE48BDC49 /* AddressLoadingGlow.swift */,
+				2D3B927B35F9025B602CDC56 /* BookmarkCategoryStyle.swift */,
 				846D01EEACE85C44F512B74B /* BookmarkHTML.swift */,
 				EEDD12491255CF2B74D52CCC /* BookmarksManagerView.swift */,
 				898BAEC8FD4F2AA52516DC4E /* BrowserDownloader.swift */,
@@ -280,6 +283,7 @@
 				D52D663B2EFCB285F2A1FD5D /* AdaptiveDarkMode.swift in Sources */,
 				9DC91CD2FC42E4AF5D63F2B3 /* AdblockRuleCompiler.swift in Sources */,
 				2CCBD8717267496E19040152 /* AddressLoadingGlow.swift in Sources */,
+				191C685BF93030A9ABBAB53A /* BookmarkCategoryStyle.swift in Sources */,
 				6F3AA1B2E7545A7D7CCCDEA2 /* BookmarkHTML.swift in Sources */,
 				7E8E98F48365CE988FA5F385 /* BookmarksManagerView.swift in Sources */,
 				B0488435CE8B7B0E9DDD47A8 /* BrowserDownloader.swift in Sources */,

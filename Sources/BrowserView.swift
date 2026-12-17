@@ -20,6 +20,7 @@ struct BrowserView: View {
     @State private var toolbarExpanded = true
     @State private var pointerOverToolbar: Bool?
     @State private var toolbarAnchor = FloatingToolbarLayout.bottomCenter
+    @State private var compactStripWidth: CGFloat = 0
     @State private var requestedAddressFocus: AddressFocusRequest?
     @State private var tabSwitcher: TabSwitcherState?
     @State private var pinchProgress: CGFloat = 0
@@ -51,7 +52,8 @@ struct BrowserView: View {
     }
 
     private var tabStripPinned: Bool {
-        session.active.isOnStartPage || session.active.isShowingHomepage(session.library.homepage)
+        if case .startPage = session.active.transition.cover { return false }
+        return session.active.isOnStartPage || session.active.isShowingHomepage(session.library.homepage)
     }
 
     private var tabStripVisible: Bool {
@@ -293,8 +295,17 @@ struct BrowserView: View {
     }
 
     private func splitPane(for tab: BrowserTab, isSplit: Bool, isFocused: Bool) -> some View {
-        pageContent(for: tab)
+        let showsSky = showsStartPage(for: tab) || pinchProgress > 0
+        return pageContent(for: tab)
             .id(tab.id)
+            .background {
+                // The sky belongs to the pane. Changing its tab only replaces the page above it.
+                if session.library.weatherSkyBackgroundEnabled {
+                    SkyBackgroundView(scene: session.library.weatherSkyScene, isActive: showsSky)
+                        .opacity(showsSky ? 1 : 0)
+                        .animation(reduceMotion ? nil : .easeOut(duration: 0.24), value: showsSky)
+                }
+            }
             .clipped()
             .overlay(alignment: .top) {
                 if isFocused {
@@ -346,11 +357,15 @@ struct BrowserView: View {
             .zIndex(5)
     }
 
+    private func showsStartPage(for tab: BrowserTab) -> Bool {
+        if case .startPage = tab.transition.cover { return true }
+        return tab.isOnStartPage
+    }
+
     private func pageContent(for tab: BrowserTab) -> some View {
         let collapsible = tabStripVisible && !tabStripPinned
         let cover = tab.transition.cover
-        let holdingStartPage = if case .startPage = cover { true } else { false }
-        let showsStartPage = tab.isOnStartPage || holdingStartPage
+        let showsStartPage = showsStartPage(for: tab)
         let fade: Animation? = reduceMotion ? nil : .easeOut(duration: 0.24)
 
         let duplicateSource: BrowserTab? = {
@@ -436,6 +451,7 @@ struct BrowserView: View {
             isPinned: tabStripPinned,
             isStartPageCompact: tab.isOnStartPage && editingTabID == nil,
             slotCount: session.tabSlots.count,
+            tabCount: session.tabs.count,
             isSplitView: session.splitPair != nil,
             showingTabOverview: showingTabOverview,
             canBookmark: canBookmark,
@@ -487,73 +503,183 @@ struct BrowserView: View {
                 Divider().frame(height: 16)
             }
             tabStrip
-        } compactContent: {
-            compactControls
+        } compactContent: { maxToolbarWidth in
+            compactControls(maxToolbarWidth: maxToolbarWidth)
         }
     }
 
-    private var compactControls: some View {
+    private func compactControls(maxToolbarWidth: CGFloat) -> some View {
         let tab = session.active
+        let showBack = !tab.isOnStartPage
+        let showHome = showBack && !tab.isShowingHomepage(session.library.homepage)
+        let leftChrome: CGFloat = (showBack ? 36 : 0) + (showHome ? 32 : 0)
+        let maxStripWidth = max(60, maxToolbarWidth - 110 - leftChrome)
         return HStack(spacing: 4) {
-            if !tab.isOnStartPage {
+            if showBack {
                 iconButton("chevron.left", "Back", disabled: tab.page.backForwardList[-1] == nil) {
                     tab.move(-1)
                 }
-                if !tab.isShowingHomepage(session.library.homepage) {
+                if showHome {
                     iconButton("house", "Home", width: 28) {
                         showTabs { session.goHome() }
                     }
                 }
             }
-            Button {
-                setToolbarExpanded(true)
-            } label: {
-                HStack(spacing: 6) {
-                    Image(systemName: tab.isOnStartPage ? "magnifyingglass" : "globe")
-                        .font(.system(size: 11, weight: .semibold))
-                        .foregroundStyle(.secondary)
-                    Text(tab.siteName ?? "Search")
-                        .font(.system(size: 13, weight: .semibold))
-                        .lineLimit(1)
-                        .truncationMode(.tail)
-                }
-                .frame(maxWidth: .infinity, minHeight: 32)
-                .contentShape(.rect)
-            }
-            .buttonStyle(.plain)
-            .help("Expand toolbar")
-            .accessibilityLabel("Expand toolbar, \(tab.displayTitle)")
-            .accessibilityValue(tab.transition.awaitingPresentation ? "Loading" : "")
-            .overlay(alignment: .bottom) {
-                AddressLoadingGlow(waiting: tab.transition.awaitingPresentation)
-                    .padding(.horizontal, 9)
-                    .padding(.bottom, 2)
-            }
-
-            if session.tabSlots.count > 1 {
+            if session.tabs.count >= 2 {
+                compactTabStrip(maxWidth: maxStripWidth)
+            } else {
                 Button {
                     setToolbarExpanded(true)
                 } label: {
-                    Text("\(session.tabSlots.count)")
-                        .font(.system(size: 11, weight: .semibold))
-                        .monospacedDigit()
-                        .foregroundStyle(.secondary)
-                        .padding(.horizontal, 6)
-                        .frame(minWidth: 20, minHeight: 20)
-                        .background(.primary.opacity(contrast == .increased ? 0.16 : 0.10), in: Capsule())
-                        .overlay {
-                            if contrast == .increased {
-                                Capsule().strokeBorder(.primary.opacity(0.45), lineWidth: 1)
-                            }
-                        }
-                        .frame(minHeight: 32)
-                        .contentShape(.rect)
+                    HStack(spacing: 6) {
+                        Image(systemName: tab.isOnStartPage ? "magnifyingglass" : "globe")
+                            .font(.system(size: 11, weight: .semibold))
+                            .foregroundStyle(.secondary)
+                        Text(tab.siteName ?? "Search")
+                            .font(.system(size: 13, weight: .semibold))
+                            .lineLimit(1)
+                            .truncationMode(.tail)
+                    }
+                    .frame(maxWidth: .infinity, minHeight: 32)
+                    .contentShape(.rect)
                 }
                 .buttonStyle(.plain)
-                .help("\(session.tabSlots.count) open tabs")
-                .accessibilityLabel("\(session.tabSlots.count) open tabs, expand toolbar")
+                .help("Expand toolbar")
+                .accessibilityLabel("Expand toolbar, \(tab.displayTitle)")
+                .accessibilityValue(tab.transition.awaitingPresentation ? "Loading" : "")
+                .overlay(alignment: .bottom) {
+                    AddressLoadingGlow(waiting: tab.transition.awaitingPresentation)
+                        .padding(.horizontal, 9)
+                        .padding(.bottom, 2)
+                }
             }
         }
+    }
+
+    private func compactTabTitle(for tab: BrowserTab) -> String {
+        if let site = tab.siteName, !site.isEmpty { return site }
+        if tab.isOnStartPage { return "Start" }
+        return tab.page.title.isEmpty ? "Tab" : tab.page.title
+    }
+
+    private func compactTabStrip(maxWidth: CGFloat) -> some View {
+        let slots = session.tabSlots
+        return ScrollViewReader { scroll in
+            ScrollView(.horizontal) {
+                HStack(spacing: 4) {
+                    ForEach(slots) { slot in
+                        let isActiveSlot = slot.contains(session.active)
+                        switch slot {
+                        case .single(let tab):
+                            compactTabPill(tab, isActive: isActiveSlot)
+                                .id(slot.id)
+                        case .split(let pair):
+                            compactSplitTabPill(pair, isActiveGroup: isActiveSlot)
+                                .id(slot.id)
+                        }
+                    }
+                }
+                .frame(height: 32)
+                .onGeometryChange(for: CGFloat.self, of: { $0.size.width }) { width in
+                    if width > 0 { compactStripWidth = width }
+                }
+            }
+            .scrollIndicators(.hidden)
+            .frame(width: compactStripWidth > 0 ? min(compactStripWidth, maxWidth) : min(180, maxWidth))
+            .onChange(of: session.active.id, initial: true) { _, _ in
+                if let activeSlotID = slots.first(where: { $0.contains(session.active) })?.id {
+                    animateControls { scroll.scrollTo(activeSlotID) }
+                }
+            }
+        }
+    }
+
+    private func compactTabPill(_ tab: BrowserTab, isActive: Bool) -> some View {
+        let title = compactTabTitle(for: tab)
+        return Button {
+            if isActive {
+                setToolbarExpanded(true)
+            } else {
+                animateControls { session.select(tab) }
+            }
+        } label: {
+            HStack(spacing: 4) {
+                if isActive {
+                    Image(systemName: tab.isOnStartPage ? "magnifyingglass" : "globe")
+                        .font(.system(size: 10, weight: .semibold))
+                        .foregroundStyle(.secondary)
+                }
+                Text(title)
+                    .font(.system(size: 12, weight: isActive ? .semibold : .medium))
+                    .foregroundStyle(isActive ? .primary : .secondary)
+                    .lineLimit(1)
+                    .truncationMode(.tail)
+            }
+            .padding(.horizontal, 9)
+            .frame(minWidth: 50, maxWidth: 112, minHeight: 28)
+            .background {
+                Capsule().fill(isActive ? activeTabTint : .primary.opacity(contrast == .increased ? 0.12 : 0.06))
+            }
+            .overlay {
+                if contrast == .increased {
+                    Capsule().strokeBorder(.primary.opacity(isActive ? 0.55 : 0.30), lineWidth: 1)
+                }
+            }
+            .overlay(alignment: .bottom) {
+                if isActive {
+                    AddressLoadingGlow(waiting: tab.transition.awaitingPresentation)
+                        .padding(.horizontal, 8)
+                        .padding(.bottom, 1)
+                }
+            }
+            .contentShape(Capsule())
+        }
+        .buttonStyle(.plain)
+        .help(isActive ? "Expand toolbar" : tab.displayTitle)
+        .accessibilityLabel(isActive ? "Expand toolbar, \(tab.displayTitle)" : "Switch to \(tab.displayTitle)")
+        .accessibilityValue(isActive && tab.transition.awaitingPresentation ? "Loading" : "")
+    }
+
+    private func compactSplitTabPill(_ pair: SplitViewPair, isActiveGroup: Bool) -> some View {
+        let leftActive = session.active === pair.left
+        let rightActive = session.active === pair.right
+        return HStack(spacing: 2) {
+            compactSplitPaneButton(pair.left, isActive: leftActive)
+            Rectangle()
+                .fill(.primary.opacity(0.20))
+                .frame(width: 1, height: 12)
+            compactSplitPaneButton(pair.right, isActive: rightActive)
+        }
+        .padding(.horizontal, 5)
+        .frame(height: 28)
+        .background {
+            Capsule().fill(isActiveGroup ? activeTabTint : .primary.opacity(contrast == .increased ? 0.12 : 0.06))
+        }
+        .overlay {
+            Capsule().strokeBorder(Color.accentColor.opacity(isActiveGroup ? 0.65 : 0.30), lineWidth: 1)
+        }
+    }
+
+    private func compactSplitPaneButton(_ tab: BrowserTab, isActive: Bool) -> some View {
+        Button {
+            if isActive {
+                setToolbarExpanded(true)
+            } else {
+                animateControls { session.select(tab) }
+            }
+        } label: {
+            Text(compactTabTitle(for: tab))
+                .font(.system(size: 11, weight: isActive ? .semibold : .medium))
+                .foregroundStyle(isActive ? .primary : .secondary)
+                .lineLimit(1)
+                .truncationMode(.tail)
+                .padding(.horizontal, 4)
+                .frame(minWidth: 38, maxWidth: 84, minHeight: 26)
+                .contentShape(.rect)
+        }
+        .buttonStyle(.plain)
+        .help(isActive ? "Expand toolbar" : tab.displayTitle)
+        .accessibilityLabel(isActive ? "Expand toolbar, \(tab.displayTitle)" : "Switch to \(tab.displayTitle)")
     }
 
     private var navigationControls: some View {
@@ -679,6 +805,11 @@ struct BrowserView: View {
             && (tab.page.url?.scheme?.lowercased() == "http" || !tab.page.isLoading)
         let iconSymbol = tab.address.isEmpty ? "magnifyingglass" : (isInsecure ? "exclamationmark.triangle" : "lock")
         let iconColor: Color = isInsecure ? .orange : .secondary
+        let showsSearchShortcut = tab.isOnStartPage && session.tabSlots.count <= 1 && editingTabID != tab.id
+        let shortcut = Text("⌘L")
+            .font(.system(size: 11, weight: .regular))
+            .foregroundStyle(.secondary)
+        let prompt = showsSearchShortcut ? Text("Search  \(shortcut)") : Text("Search or enter URL")
         return HStack(spacing: 4) {
             Image(systemName: iconSymbol)
                 .font(.system(size: 12, weight: .medium))
@@ -687,10 +818,11 @@ struct BrowserView: View {
                 .accessibilityLabel(isInsecure ? "Connection is not secure" : "")
                 .accessibilityHidden(!isInsecure)
             if editingTabID == tab.id || tab.isOnStartPage || requestedAddressFocus?.tabID == tab.id {
-                TextField(tab.isOnStartPage && session.tabSlots.count <= 1 && editingTabID != tab.id ? "Search" : "Search or enter URL", text: $address)
+                TextField("Search or enter URL", text: $address, prompt: prompt)
                     .textFieldStyle(.plain)
                     .focused($editingTabID, equals: tab.id)
                     .accessibilityLabel("Address and search, \(tab.displayTitle)")
+                    .accessibilityHint(showsSearchShortcut ? "Press Command-L to focus search." : "")
                     .accessibilityValue(tab.transition.awaitingPresentation ? "Loading" : address)
                     .task(id: requestedAddressFocus) {
                         guard let request = requestedAddressFocus, request.tabID == tab.id else { return }
@@ -709,8 +841,12 @@ struct BrowserView: View {
                     }
                     .onSubmit {
                         guard let url = BrowserSession.destination(for: address) else { return }
-                        tab.visit(url)
-                        collapseToolbar()
+                        animateControls {
+                            editingTabID = nil
+                            requestedAddressFocus = nil
+                            toolbarExpanded = false
+                            tab.visit(url)
+                        }
                     }
                     .onExitCommand {
                         address = tab.address
@@ -1275,6 +1411,7 @@ private struct DraggableFloatingToolbar<Expanded: View, Compact: View>: View {
     let isPinned: Bool
     let isStartPageCompact: Bool
     let slotCount: Int
+    let tabCount: Int
     let isSplitView: Bool
     let showingTabOverview: Bool
     let canBookmark: Bool
@@ -1309,13 +1446,18 @@ private struct DraggableFloatingToolbar<Expanded: View, Compact: View>: View {
     let onRecenter: () -> Void
     let onToggleExpansion: () -> Void
     @ViewBuilder let expandedContent: () -> Expanded
-    @ViewBuilder let compactContent: () -> Compact
+    @ViewBuilder let compactContent: (CGFloat) -> Compact
 
     @GestureState private var translation: CGSize = .zero
     @State private var showingEllipsisMenu = false
+    @State private var measuredCompactWidth: CGFloat?
 
     private var showsExpanded: Bool {
         isExpanded || translation != .zero
+    }
+
+    private var hugsCompactTabs: Bool {
+        !showsExpanded && tabCount >= 2
     }
 
     var body: some View {
@@ -1324,7 +1466,9 @@ private struct DraggableFloatingToolbar<Expanded: View, Compact: View>: View {
                 viewport: viewport.size,
                 expanded: showsExpanded,
                 slotCount: slotCount,
-                isStartPage: isStartPageCompact
+                tabCount: tabCount,
+                isStartPage: isStartPageCompact,
+                measuredWidth: measuredCompactWidth
             )
             let center = layout.center(for: anchor, translation: translation)
             surface {
@@ -1332,14 +1476,21 @@ private struct DraggableFloatingToolbar<Expanded: View, Compact: View>: View {
                     if showsExpanded {
                         expandedContent()
                     } else {
-                        compactContent()
+                        compactContent(layout.maxWidth)
                     }
                     tabOverviewButton
                     plusButton
                     grip(layout)
                 }
                 .padding(.horizontal, 7)
+                .fixedSize(horizontal: hugsCompactTabs, vertical: false)
+                .onGeometryChange(for: CGFloat.self, of: { $0.size.width }) { width in
+                    if hugsCompactTabs && width > 0 {
+                        measuredCompactWidth = width
+                    }
+                }
                 .frame(width: layout.width)
+                .clipShape(Capsule())
             }
             .onExitCommand(perform: onExitCommand)
             .contentShape(Capsule())
@@ -1348,6 +1499,8 @@ private struct DraggableFloatingToolbar<Expanded: View, Compact: View>: View {
                     .accessibilityHidden(true)
             }
             .position(center)
+            .animation(reduceMotion || translation != .zero ? nil : .easeInOut(duration: 0.28),
+                       value: layout.width)
         }
         .coordinateSpace(name: "floatingToolbar")
     }

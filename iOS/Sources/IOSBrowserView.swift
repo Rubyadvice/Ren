@@ -1,24 +1,95 @@
 import SwiftUI
 import WebKit
 
-private struct IOSTabSwitcherState: Equatable {
-    let anchorIndex: Int
-    var offset: Int
-}
-
 private enum ToolbarGestureMode {
     case undecided
     case tabSwipe
     case verticalDrag
 }
 
+private enum SiteBottomToolbarDetector {
+    /// O(1) hit-test probe using `elementsFromPoint` across the bottom strip of the viewport.
+    /// Walks ancestors (including Shadow DOM hosts and custom elements like `<ytm-pivot-bar-renderer>`)
+    /// so it catches mobile bottom bars on YouTube, Reddit, X, Instagram, etc. regardless of DOM size.
+    static let detectScript = """
+    (() => {
+      const vw = window.innerWidth || document.documentElement.clientWidth || 0;
+      const vh = window.innerHeight || document.documentElement.clientHeight || 0;
+      if (vw < 200 || vh < 300) return 0;
+      const seen = new Set();
+      let maxH = 0;
+      const xs = [vw * 0.2, vw * 0.5, vw * 0.8];
+      const ys = [vh - 8, vh - 28, vh - 48];
+      const barTagRe = /(bar|nav|tab|footer|pivot)/i;
+      for (const x of xs) {
+        for (const y of ys) {
+          if (y < 0 || y >= vh) continue;
+          const hits = document.elementsFromPoint ? document.elementsFromPoint(x, y) : [];
+          for (const hit of hits) {
+            let el = hit;
+            let depth = 0;
+            while (el && depth < 12) {
+              if (el.nodeType === 1 && !seen.has(el)) {
+                seen.add(el);
+                const rect = el.getBoundingClientRect();
+                if (rect.height >= 34 && rect.height <= 115 && rect.width >= vw * 0.65 && rect.bottom >= vh - 24 && rect.top >= vh - 135) {
+                  const style = window.getComputedStyle(el);
+                  if ((style.position === 'fixed' || style.position === 'sticky')
+                      && style.display !== 'none'
+                      && style.visibility !== 'hidden'
+                      && parseFloat(style.opacity || '1') > 0.1) {
+                    const role = (el.getAttribute('role') || '').toLowerCase();
+                    const tag = el.tagName || '';
+                    const isSemantic = tag === 'NAV' || tag === 'FOOTER'
+                      || role === 'navigation' || role === 'tablist' || role === 'toolbar' || role === 'menubar'
+                      || (tag.includes('-') && barTagRe.test(tag));
+                    let qualifies = isSemantic;
+                    if (!qualifies) {
+                      const controls = el.querySelectorAll('a, button, [role="button"], [role="tab"], input');
+                      qualifies = controls.length >= 2;
+                    }
+                    if (qualifies) {
+                      const visibleHeight = Math.min(rect.height, vh - Math.max(0, rect.top));
+                      if (visibleHeight > maxH) maxH = visibleHeight;
+                    }
+                  }
+                }
+              }
+              const parent = el.parentElement;
+              if (parent) {
+                el = parent;
+              } else {
+                const root = el.getRootNode ? el.getRootNode() : null;
+                el = (root && root.host) ? root.host : null;
+              }
+              depth++;
+            }
+          }
+        }
+      }
+      return Math.round(maxH);
+    })()
+    """
+
+    @MainActor
+    static func measureHeight(in page: WebPage) async -> CGFloat {
+        guard let value = try? await page.callJavaScript(detectScript) else { return 0 }
+        if let n = value as? NSNumber {
+            let h = CGFloat(n.doubleValue)
+            return h >= 34 ? min(h, 115) : 0
+        }
+        return 0
+    }
+}
+
 struct IOSBrowserView: View {
     @State private var session: BrowserSession
     @State private var address = ""
+    @State private var showingAddressSearch = false
     @State private var toolbarExpanded = true
     @State private var toolbarHidden = false
+    @State private var isFullscreenMode = false
     @State private var toolbarAtTop = false
-    @State private var tabSwitcher: IOSTabSwitcherState?
     @State private var showingTabGrid = false
     @State private var showingSettings = false
     @State private var showingFindBar = false
@@ -28,11 +99,23 @@ struct IOSBrowserView: View {
     @State private var findCurrent = 0
     @State private var findTotal = 0
     @State private var viewportSize: CGSize = .zero
+    @State private var compactStripWidth: CGFloat = 0
     @State private var tabsButtonFrame: CGRect = .zero
     @State private var minimizingFlight: MinimizingTabFlight?
     @State private var minimizeTask: Task<Void, Never>?
+    @State private var pageLiftOffset: CGFloat = 0
+    @State private var isDismissingTabFlyOff = false
+    @State private var startPageBookmarksVisible = true
+    @State private var tabSwipeOffset: CGFloat = 0
+    @State private var isTabSwiping = false
+    @State private var isSettlingTabSwipe = false
+    @State private var webZoomScale: CGFloat = 1.0
+    @State private var resetZoomTrigger = 0
+    @State private var siteBottomBarHeight: CGFloat = 0
     @State private var tabGridHapticTick = 0
     @State private var closeTabHapticTick = 0
+    @State private var tabSwipeHapticTick = 0
+    @State private var fullscreenHapticTick = 0
     @FocusState private var editingAddress: Bool
     @FocusState private var findFocused: Bool
     @Environment(\.colorScheme) private var colorScheme
@@ -44,25 +127,129 @@ struct IOSBrowserView: View {
         _session = State(initialValue: BrowserSession(library: library))
     }
 
-    private var clampedSwitcherIndex: Int? {
-        guard let tabSwitcher, !session.tabs.isEmpty else { return nil }
-        return min(max(tabSwitcher.anchorIndex + tabSwitcher.offset, 0), session.tabs.count - 1)
-    }
-
     private var tabStripPinned: Bool {
         session.active.isOnStartPage || session.active.isShowingHomepage(session.library.homepage)
     }
 
+    private var isAddressInputActive: Bool {
+        editingAddress || showingAddressSearch
+    }
+
     private var toolbarVisibleExpanded: Bool {
-        tabStripPinned || toolbarExpanded || editingAddress
+        tabStripPinned || toolbarExpanded || isAddressInputActive
+    }
+
+    private var isPageZoomed: Bool {
+        !session.active.isOnStartPage && (webZoomScale > 1.03 || session.active.zoomPercent != 100)
+    }
+
+    private var liftProgress: CGFloat {
+        let span = max(220, viewportSize.height * 0.42)
+        return min(1, max(0, -pageLiftOffset / span))
+    }
+
+    private var isLiftingPage: Bool {
+        pageLiftOffset < 0 || isDismissingTabFlyOff
+    }
+
+    private var activeTabIndex: Int {
+        session.tabs.firstIndex(where: { $0 === session.active }) ?? 0
+    }
+
+    private var toolbarIsHidden: Bool {
+        (toolbarHidden || isFullscreenMode) && !isAddressInputActive && !tabStripPinned && !isPageZoomed
+    }
+
+    private var hasDetectedSiteBottomBar: Bool {
+        !session.active.isOnStartPage && siteBottomBarHeight > 0
+    }
+
+    private var effectiveDockAtTop: Bool {
+        let autoTop = hasDetectedSiteBottomBar && session.library.siteBottomBarBehavior == .moveToTop
+        return (toolbarAtTop || autoTop) && !isAddressInputActive && !isPageZoomed
     }
 
     var body: some View {
         let tab = session.active
-        let base = pageContent(for: tab)
-            .id(tab.id)
+        let swipeWidth = max(300, viewportSize.width)
+        let swipeProgress = min(1, abs(tabSwipeOffset) / swipeWidth)
+        let swipeLift = min(1, swipeProgress * 2)
+        let easedSwipeLift = swipeLift * swipeLift * (3 - 2 * swipeLift)
+        let firstWarmIndex = max(0, activeTabIndex - 1)
+        let lastWarmIndex = min(session.tabs.count, activeTabIndex + 2)
+        let warmTabs = session.tabs[firstWarmIndex..<lastWarmIndex]
+
+        let holdingStartPage: Bool = {
+            if case .startPage = tab.transition.cover { return true }
+            return false
+        }()
+        let skyIsVisible = tab.isOnStartPage || holdingStartPage || showingAddressSearch || isLiftingPage || abs(tabSwipeOffset) > 1
+        let liftedBackdrop = Group {
+            if isLiftingPage && session.tabs.count > 1 {
+                let fallbackIndex = activeTabIndex > 0 ? activeTabIndex - 1 : 1
+                tabSlidePreview(for: session.tabs[fallbackIndex])
+                    .scaleEffect(reduceMotion ? 1 : (0.94 + liftProgress * 0.06))
+                    .opacity(isDismissingTabFlyOff ? 1 : min(1, liftProgress * 1.15))
+                    .allowsHitTesting(false)
+            }
+        }
+
+        let base = ZStack {
+            persistentStartPageBackground(isActive: skyIsVisible)
+            liftedBackdrop
+            ForEach(warmTabs) { warmTab in
+                let isActive = warmTab === tab
+                let side: CGFloat = session.tabs[firstWarmIndex] === warmTab ? -1 : 1
+                let horizontalOffset = isActive ? tabSwipeOffset : tabSwipeOffset + side * (swipeWidth + 18)
+                let showingNeighbor = !isActive && side * tabSwipeOffset < 0
+                let cornerRadius = isActive
+                    ? (isLiftingPage ? min(38, liftProgress * 44) : 24 * easedSwipeLift)
+                    : 24 * (1 - swipeProgress)
+                let scale = reduceMotion ? 1 : (isActive
+                    ? (isDismissingTabFlyOff ? 0.68 : isLiftingPage ? 1 - liftProgress * 0.24 : 1 - 0.08 * easedSwipeLift)
+                    : 0.92 + 0.08 * swipeProgress)
+                pageContent(for: warmTab, showStartPageContent: isActive || showingNeighbor)
+                    .background {
+                        if !isActive && warmTab.isOnStartPage {
+                            Color(uiColor: .systemBackground).ignoresSafeArea()
+                        }
+                    }
+                    .mask { RoundedRectangle(cornerRadius: cornerRadius).ignoresSafeArea() }
+                    .shadow(color: .black.opacity(isActive
+                        ? (isLiftingPage ? 0.28 * liftProgress : 0.20 * easedSwipeLift) : 0.18),
+                            radius: isLiftingPage && isActive ? 26 : 16,
+                            y: isLiftingPage && isActive ? 12 : 4)
+                    .scaleEffect(scale)
+                    .offset(x: horizontalOffset, y: isActive
+                        ? (isDismissingTabFlyOff ? -(viewportSize.height + 180) : pageLiftOffset * 0.84) : 0)
+                    .opacity(isActive && isDismissingTabFlyOff ? 0 : 1)
+                    .allowsHitTesting(isActive && !isTabSwiping)
+                    .accessibilityHidden(!isActive)
+                    .zIndex(isActive ? 2 : 1)
+                    .transition(.identity)
+            }
+            if showingAddressSearch && !tab.isOnStartPage {
+                IOSStartPageView(
+                    library: session.library,
+                    openBookmark: { url in
+                        dismissAddressSearch(for: tab)
+                        tab.visit(url)
+                    },
+                    openSettings: {
+                        dismissAddressSearch(for: tab)
+                        showingSettings = true
+                    },
+                    showBackground: false
+                )
+                .background {
+                    persistentStartPageBackground(isActive: true)
+                }
+                .transition(.opacity)
+                .zIndex(5)
+            }
+        }
             .overlay {
-                if showingWebRenBird && !tab.isOnStartPage && tab.page.fullscreenState == .notInFullscreen {
+                if showingWebRenBird && !tab.isOnStartPage && tab.page.fullscreenState == .notInFullscreen && !isLiftingPage {
                     RenBirdStageOverlay(
                         soundEnabled: session.library.renBirdSoundEnabled,
                         usesSkyBackground: false,
@@ -98,15 +285,6 @@ struct IOSBrowserView: View {
                     MinimizingTabFlightView(flight: minimizingFlight, contrast: contrast)
                 }
             }
-            .overlay {
-                if let tabSwitcher, session.tabs.count > 1, tab.page.fullscreenState == .notInFullscreen {
-                    IOSTabSwitcherOverlay(
-                        tabs: session.tabs,
-                        selectedIndex: tabSwitcher.anchorIndex + tabSwitcher.offset
-                    )
-                    .transition(.opacity.combined(with: .scale(scale: reduceMotion ? 1 : 0.96)))
-                }
-            }
             .overlay(alignment: .top) {
                 VStack(spacing: 8) {
                     if showingFindBar && !tab.isOnStartPage && tab.page.fullscreenState == .notInFullscreen {
@@ -123,13 +301,13 @@ struct IOSBrowserView: View {
             }
 
         let interactive = base
+            .statusBarHidden(isFullscreenMode && !tab.isOnStartPage)
             .coordinateSpace(name: "browserViewport")
             .onGeometryChange(for: CGSize.self, of: \.size) { viewportSize = $0 }
             .animation(reduceMotion ? nil : .spring(duration: 0.28, bounce: 0.08), value: session.downloader.latest)
-            .sensoryFeedback(.selection, trigger: clampedSwitcherIndex) { previous, current in
-                previous != nil && current != nil && previous != current
-            }
+            .sensoryFeedback(.selection, trigger: tabSwipeHapticTick)
             .sensoryFeedback(.impact(weight: .medium), trigger: tabGridHapticTick)
+            .sensoryFeedback(.impact(weight: .medium), trigger: fullscreenHapticTick)
             .sensoryFeedback(.impact(weight: .light), trigger: closeTabHapticTick)
             .sensoryFeedback(.impact(flexibility: .soft), trigger: session.tabs.count) { previous, current in
                 current > previous
@@ -154,14 +332,54 @@ struct IOSBrowserView: View {
             .onChange(of: ShieldEngine.shared.ruleGeneration) { session.syncShieldRules() }
 
         return observed
+            .task(id: "\(tab.id.uuidString)|\(tab.address)|\(tab.page.isLoading)") {
+                guard !tab.isOnStartPage else {
+                    if siteBottomBarHeight != 0 {
+                        animateControls { siteBottomBarHeight = 0 }
+                    }
+                    return
+                }
+                guard !tab.page.isLoading else { return }
+                let firstPass = await SiteBottomToolbarDetector.measureHeight(in: tab.page)
+                guard !Task.isCancelled else { return }
+                if abs(siteBottomBarHeight - firstPass) > 1 {
+                    animateControls { siteBottomBarHeight = firstPass }
+                }
+                try? await Task.sleep(for: .milliseconds(650))
+                guard !Task.isCancelled, !tab.isOnStartPage else { return }
+                let secondPass = await SiteBottomToolbarDetector.measureHeight(in: tab.page)
+                guard !Task.isCancelled else { return }
+                if abs(siteBottomBarHeight - secondPass) > 1 {
+                    animateControls { siteBottomBarHeight = secondPass }
+                }
+                if secondPass == 0 {
+                    try? await Task.sleep(for: .milliseconds(900))
+                    guard !Task.isCancelled, !tab.isOnStartPage else { return }
+                    let thirdPass = await SiteBottomToolbarDetector.measureHeight(in: tab.page)
+                    guard !Task.isCancelled else { return }
+                    if abs(siteBottomBarHeight - thirdPass) > 1 {
+                        animateControls { siteBottomBarHeight = thirdPass }
+                    }
+                }
+            }
             .onChange(of: tab.id) {
                 address = tab.address
                 editingAddress = false
+                showingAddressSearch = false
+                webZoomScale = 1.0
+                siteBottomBarHeight = 0
+                if tab.isOnStartPage { isFullscreenMode = false }
                 if showingFindBar { closeIOSFindBar(for: tab) }
                 if toolbarHidden { animateControls { toolbarHidden = false } }
             }
             .onChange(of: tab.address, initial: true) {
-                if !editingAddress { address = tab.address }
+                if !isAddressInputActive { address = tab.address }
+                if tab.isOnStartPage {
+                    isFullscreenMode = false
+                    showingAddressSearch = false
+                    webZoomScale = 1.0
+                    siteBottomBarHeight = 0
+                }
             }
             .onChange(of: tab.page.isLoading) { wasLoading, isLoading in
                 if wasLoading && !isLoading && tab.transition.awaitingPresentation {
@@ -170,14 +388,17 @@ struct IOSBrowserView: View {
             }
             .onChange(of: tab.page.fullscreenState) {
                 if tab.page.fullscreenState != .notInFullscreen {
-                    tabSwitcher = nil
                     editingAddress = false
+                    showingAddressSearch = false
                 }
             }
             .onChange(of: editingAddress) { _, editing in
                 if editing {
-                    animateControls { toolbarExpanded = true }
-                } else {
+                    animateControls {
+                        toolbarExpanded = true
+                        isFullscreenMode = false
+                    }
+                } else if !showingAddressSearch {
                     address = tab.address
                 }
             }
@@ -219,28 +440,58 @@ struct IOSBrowserView: View {
             }
     }
 
-    private func pageContent(for tab: BrowserTab) -> some View {
+    @ViewBuilder
+    private func persistentStartPageBackground(isActive: Bool) -> some View {
+        if session.library.weatherSkyBackgroundEnabled {
+            SkyBackgroundView(scene: session.library.weatherSkyScene, isActive: isActive)
+        } else {
+            (colorScheme == .dark
+                ? Color(red: 0.118, green: 0.118, blue: 0.118)
+                : Color.white)
+                .ignoresSafeArea()
+                .allowsHitTesting(false)
+                .accessibilityHidden(true)
+        }
+    }
+
+    private func pageContent(for tab: BrowserTab, showStartPageContent: Bool) -> some View {
+        let isActive = tab === session.active
         let cover = tab.transition.cover
         let holdingStartPage = if case .startPage = cover { true } else { false }
         let showsStartPage = tab.isOnStartPage || holdingStartPage
         let fade: Animation? = reduceMotion ? nil : .easeOut(duration: 0.24)
 
         return ZStack {
-            if showsStartPage {
+            if showsStartPage && showStartPageContent {
                 IOSStartPageView(
                     library: session.library,
                     openBookmark: tab.visit,
-                    openSettings: { showingSettings = true }
+                    openSettings: { showingSettings = true },
+                    showBackground: false,
+                    bookmarksOpacity: startPageBookmarksVisible ? 1 : 0
                 )
                 .transition(.asymmetric(insertion: .identity, removal: .opacity))
             }
             WebView(tab.page)
+                .ignoresSafeArea()
                 .background {
                     WebViewTuning(
                         zoomPercent: tab.zoomPercent,
                         isStartPage: tab.isOnStartPage,
                         highRefreshRate: session.library.highRefreshRateEnabled,
-                        bottomObscuredInset: (toolbarHidden || toolbarAtTop || tab.page.fullscreenState != .notInFullscreen) ? 0 : 64
+                        includeTopSafeArea: !isActive || !isFullscreenMode,
+                        extraTopObscuredInset: (isActive && effectiveDockAtTop && !toolbarIsHidden && tab.page.fullscreenState == .notInFullscreen) ? 62 : 0,
+                        includeBottomSafeArea: !isActive || !isFullscreenMode,
+                        bottomObscuredInset: (isActive && (toolbarIsHidden || effectiveDockAtTop || hasDetectedSiteBottomBar || tab.page.fullscreenState != .notInFullscreen)) ? 0 : 62,
+                        resetZoomTrigger: resetZoomTrigger,
+                        onZoomScaleChanged: { scale in
+                            guard session.active === tab else { return }
+                            if abs(webZoomScale - scale) > 0.01 {
+                                withAnimation(reduceMotion ? nil : .spring(duration: 0.42, bounce: 0.16)) {
+                                    webZoomScale = scale
+                                }
+                            }
+                        }
                     )
                     .allowsHitTesting(false)
                     .accessibilityHidden(true)
@@ -251,7 +502,7 @@ struct IOSBrowserView: View {
                     max(0, Int((($0.contentOffset.y + $0.contentInsets.top) / 12).rounded()))
                 }) { previous, current in
                     // Cheap state first; tabStripPinned parses URLs.
-                    guard !editingAddress, !tab.page.isLoading else { return }
+                    guard session.active === tab, !editingAddress, !tab.page.isLoading else { return }
                     if toolbarHidden && current != previous {
                         animateControls {
                             toolbarHidden = false
@@ -278,6 +529,7 @@ struct IOSBrowserView: View {
                 Image(platformImage: image)
                     .resizable()
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    .ignoresSafeArea()
                     .transition(.asymmetric(insertion: .identity, removal: .opacity))
                     .allowsHitTesting(false)
                     .accessibilityHidden(true)
@@ -287,64 +539,170 @@ struct IOSBrowserView: View {
         .simultaneousGesture(
             MagnifyGesture()
                 .onEnded { value in
-                    guard !tab.isOnStartPage,
+                    guard session.active === tab, !tab.isOnStartPage,
                           tab.page.fullscreenState == .notInFullscreen,
-                          tabSwitcher == nil,
-                          value.magnification < 0.65 else { return }
-                    minimizeActiveTab()
+                          !isTabSwiping,
+                          !isLiftingPage,
+                          webZoomScale <= 1.05 else { return }
+                    if isFullscreenMode {
+                        if value.magnification < 0.78 || value.magnification > 1.22 {
+                            fullscreenHapticTick += 1
+                            animateControls {
+                                isFullscreenMode = false
+                                toolbarHidden = false
+                            }
+                        }
+                    } else if value.magnification < 0.72 {
+                        fullscreenHapticTick += 1
+                        animateControls {
+                            isFullscreenMode = true
+                            toolbarHidden = true
+                            editingAddress = false
+                        }
+                    }
                 }
         )
         .animation(cover == nil ? fade : nil, value: cover == nil)
     }
 
+    @ViewBuilder
+    private func tabSlidePreview(for tab: BrowserTab) -> some View {
+        if tab.isOnStartPage {
+            IOSStartPageView(
+                library: session.library,
+                openBookmark: { _ in },
+                openSettings: {},
+                showBackground: false
+            )
+        } else if let thumbnail = tab.thumbnail {
+            Image(platformImage: thumbnail)
+                .resizable()
+                .aspectRatio(contentMode: .fill)
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                .clipped()
+                .ignoresSafeArea()
+                .background(Color(uiColor: .systemBackground).ignoresSafeArea())
+        } else {
+            ZStack {
+                Color(uiColor: .systemBackground).ignoresSafeArea()
+                VStack(spacing: 8) {
+                    Image(systemName: "globe")
+                        .font(.system(size: 30, weight: .light))
+                        .foregroundStyle(.secondary)
+                    Text(tab.siteName ?? tab.displayTitle)
+                        .font(.system(size: 17, weight: .semibold))
+                        .foregroundStyle(.primary)
+                        .lineLimit(1)
+                }
+            }
+        }
+    }
+
     private func floatingToolbarOverlay(for tab: BrowserTab) -> some View {
-        ZStack(alignment: .bottom) {
+        let extraBottom = (!effectiveDockAtTop && hasDetectedSiteBottomBar && session.library.siteBottomBarBehavior == .floatAbove && !isPageZoomed)
+            ? min(96, siteBottomBarHeight + 8)
+            : 0
+        return ZStack(alignment: .bottom) {
             IOSDraggableToolbar(
-                dockAtTop: toolbarAtTop && !editingAddress,
+                dockAtTop: effectiveDockAtTop,
                 isExpanded: toolbarVisibleExpanded,
-                useCompactWidth: !toolbarVisibleExpanded || (tab.isOnStartPage && !editingAddress),
-                isHidden: toolbarHidden && !editingAddress && !tabStripPinned,
-                canSwipeTabs: !editingAddress && session.tabs.count > 1,
-                canDragVertically: !editingAddress,
-                canLongPress: !editingAddress,
+                useCompactWidth: !toolbarVisibleExpanded || (tab.isOnStartPage && !isAddressInputActive),
+                compactTabCount: session.tabs.count,
+                isZoomResetMode: isPageZoomed && !isAddressInputActive,
+                extraBottomOffset: extraBottom,
+                isHidden: toolbarIsHidden,
+                canSwipeTabs: !isSettlingTabSwipe && !isAddressInputActive && !isPageZoomed && session.tabs.count > 1,
+                canDragVertically: !isSettlingTabSwipe && !isAddressInputActive && !isPageZoomed,
+                canLongPress: !isAddressInputActive && !isPageZoomed,
                 reduceMotion: reduceMotion,
                 reduceTransparency: reduceTransparency,
                 contrast: contrast,
                 onTabSwipeStart: {
-                    if session.active.thumbnail == nil { session.active.captureThumbnail() }
-                    let anchor = session.tabs.firstIndex(where: { $0 === session.active }) ?? 0
-                    withAnimation(reduceMotion ? nil : .spring(duration: 0.22, bounce: 0.0)) {
-                        tabSwitcher = IOSTabSwitcherState(anchorIndex: anchor, offset: 0)
+                    session.active.captureThumbnail()
+                    isTabSwiping = true
+                },
+                onTabSwipeChanged: { translation in
+                    let dx = translation.sign == .minus
+                        ? min(0, translation + 12) : max(0, translation - 12)
+                    let idx = activeTabIndex
+                    if (dx > 0 && idx == 0) || (dx < 0 && idx + 1 >= session.tabs.count) {
+                        tabSwipeOffset = dx * 0.22
+                    } else {
+                        tabSwipeOffset = dx
                     }
                 },
-                onTabSwipeStep: { step in
-                    if tabSwitcher?.offset != step {
-                        tabSwitcher?.offset = step
-                    }
-                },
-                onTabSwipeEnd: {
-                    let anchor = tabSwitcher?.anchorIndex ?? (session.tabs.firstIndex(where: { $0 === session.active }) ?? 0)
-                    let offset = tabSwitcher?.offset ?? 0
-                    withAnimation(reduceMotion ? nil : .easeOut(duration: 0.14)) {
-                        tabSwitcher = nil
-                    }
-                    guard !session.tabs.isEmpty else { return }
-                    let targetIndex = min(max(anchor + offset, 0), session.tabs.count - 1)
-                    let targetTab = session.tabs[targetIndex]
-                    if targetTab !== session.active {
-                        animateControls {
-                            session.select(targetTab)
-                            toolbarHidden = false
-                            toolbarExpanded = true
+                onTabSwipeEnded: { dx, predictedDx in
+                    let width = max(300, viewportSize.width)
+                    let idx = activeTabIndex
+                    let commitNext = (dx < -width * 0.26 || predictedDx < -width * 0.42) && idx + 1 < session.tabs.count
+                    let commitPrev = (dx > width * 0.26 || predictedDx > width * 0.42) && idx > 0
+                    if commitNext || commitPrev {
+                        let targetTab = session.tabs[commitNext ? idx + 1 : idx - 1]
+                        let targetX = commitNext ? -(width + 18) : (width + 18)
+                        tabSwipeHapticTick += 1
+                        isSettlingTabSwipe = true
+                        withAnimation(reduceMotion ? nil : .easeOut(duration: 0.24)) {
+                            tabSwipeOffset = targetX
+                        } completion: {
+                            if session.active === tab, session.tabs.contains(where: { $0 === targetTab }) {
+                                session.select(targetTab)
+                                toolbarHidden = false
+                                toolbarExpanded = true
+                            }
+                            tabSwipeOffset = 0
+                            isTabSwiping = false
+                            isSettlingTabSwipe = false
                         }
+                    } else {
+                        withAnimation(reduceMotion ? nil : .spring(duration: 0.30, bounce: 0.14)) {
+                            tabSwipeOffset = 0
+                        }
+                        isTabSwiping = false
                     }
                 },
-                onFlickUpCloseTab: {
-                    closeTabHapticTick += 1
-                    animateControls {
-                        session.close(session.active)
-                        toolbarHidden = false
-                        toolbarExpanded = true
+                onVerticalLiftChanged: { dy in
+                    if dy < 0 {
+                        let canClose = !session.active.isOnStartPage || session.tabs.count > 1
+                        let lift = min(0, dy + 12)
+                        pageLiftOffset = canClose ? lift * 0.92 : lift * 0.22
+                    } else if pageLiftOffset != 0 {
+                        pageLiftOffset = 0
+                    }
+                },
+                onVerticalLiftEnded: { translationY, predictedEndY in
+                    let canClose = !session.active.isOnStartPage || session.tabs.count > 1
+                    let closeThreshold = max(150, viewportSize.height * 0.24)
+                    let flingThreshold = max(260, viewportSize.height * 0.44)
+                    let shouldClose = canClose && (translationY < -closeThreshold || predictedEndY < -flingThreshold)
+                    if shouldClose {
+                        closeTabHapticTick += 1
+                        withAnimation(reduceMotion ? nil : .easeIn(duration: 0.24)) {
+                            isDismissingTabFlyOff = true
+                            pageLiftOffset = -(viewportSize.height + 180)
+                        }
+                        let closingToStartPage = session.tabs.count <= 1
+                        Task { @MainActor in
+                            try? await Task.sleep(for: .milliseconds(reduceMotion ? 10 : 240))
+                            if closingToStartPage {
+                                startPageBookmarksVisible = false
+                            }
+                            session.close(session.active)
+                            isDismissingTabFlyOff = false
+                            pageLiftOffset = 0
+                            toolbarHidden = false
+                            isFullscreenMode = false
+                            toolbarExpanded = true
+                            if closingToStartPage {
+                                await Task.yield()
+                                withAnimation(reduceMotion ? nil : .easeOut(duration: 0.34)) {
+                                    startPageBookmarksVisible = true
+                                }
+                            }
+                        }
+                    } else {
+                        withAnimation(reduceMotion ? nil : .spring(duration: 0.36, bounce: 0.14)) {
+                            pageLiftOffset = 0
+                        }
                     }
                 },
                 onSwipeDownHideToolbar: {
@@ -358,7 +716,21 @@ struct IOSBrowserView: View {
                 }
             ) {
                 ZStack {
-                    if toolbarVisibleExpanded {
+                    if isPageZoomed && !isAddressInputActive {
+                        Button {
+                            resetPageZoom(for: tab)
+                        } label: {
+                            Text("Reset")
+                                .font(.system(size: 15, weight: .semibold))
+                                .foregroundStyle(.primary)
+                                .padding(.horizontal, 20)
+                                .frame(minHeight: 44)
+                                .contentShape(Capsule())
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityLabel("Reset zoom")
+                        .transition(.opacity.combined(with: .scale(scale: reduceMotion ? 1 : 0.88)))
+                    } else if toolbarVisibleExpanded {
                         expandedControls(for: tab)
                             .transition(.opacity)
                     } else {
@@ -368,7 +740,7 @@ struct IOSBrowserView: View {
                 }
             }
 
-            if toolbarHidden && !editingAddress && !tabStripPinned {
+            if toolbarIsHidden {
                 Color.clear
                     .frame(height: 24)
                     .contentShape(.rect)
@@ -376,26 +748,64 @@ struct IOSBrowserView: View {
                         DragGesture(minimumDistance: 8)
                             .onEnded { value in
                                 if value.translation.height < -10 {
-                                    animateControls { toolbarHidden = false }
+                                    animateControls {
+                                        toolbarHidden = false
+                                        isFullscreenMode = false
+                                    }
                                 }
                             }
                     )
                     .onTapGesture {
-                        animateControls { toolbarHidden = false }
+                        animateControls {
+                            toolbarHidden = false
+                            isFullscreenMode = false
+                        }
                     }
                     .accessibilityLabel("Show browser toolbar")
             }
         }
     }
 
+    private func resetPageZoom(for tab: BrowserTab) {
+        closeTabHapticTick += 1
+        tab.setZoom(100)
+        resetZoomTrigger += 1
+        withAnimation(reduceMotion ? nil : .spring(duration: 0.42, bounce: 0.16)) {
+            webZoomScale = 1.0
+        }
+    }
+
+    private func beginAddressSearch(for tab: BrowserTab) {
+        address = ""
+        animateControls {
+            showingAddressSearch = true
+            toolbarExpanded = true
+            isFullscreenMode = false
+            toolbarHidden = false
+        }
+        Task { @MainActor in
+            await Task.yield()
+            editingAddress = true
+        }
+    }
+
+    private func dismissAddressSearch(for tab: BrowserTab) {
+        editingAddress = false
+        animateControls {
+            showingAddressSearch = false
+        }
+        address = tab.address
+    }
+
     private func expandedControls(for tab: BrowserTab) -> some View {
         let isInsecure = !tab.address.isEmpty && !tab.page.hasOnlySecureContent
             && (tab.page.url?.scheme?.lowercased() == "http" || !tab.page.isLoading)
-        let iconSymbol = tab.address.isEmpty ? "magnifyingglass" : (isInsecure ? "exclamationmark.triangle" : "lock")
-        let iconColor: Color = isInsecure ? .orange : .secondary
+        let showSearchInput = isAddressInputActive || tab.isOnStartPage
+        let iconSymbol = (showSearchInput || tab.address.isEmpty) ? "magnifyingglass" : (isInsecure ? "exclamationmark.triangle" : "lock")
+        let iconColor: Color = (!showSearchInput && isInsecure) ? .orange : .secondary
 
         return HStack(spacing: 4) {
-            if !editingAddress && !tab.isOnStartPage {
+            if !isAddressInputActive && !tab.isOnStartPage {
                 iconButton("chevron.left", "Back", disabled: tab.page.backForwardList[-1] == nil) {
                     tab.move(-1)
                 }
@@ -407,14 +817,13 @@ struct IOSBrowserView: View {
             }
 
             HStack(spacing: 6) {
-                Image(systemName: iconSymbol)
-                    .font(.system(size: 12, weight: .semibold))
-                    .foregroundStyle(iconColor)
-                    .accessibilityLabel(isInsecure ? "Connection is not secure" : "")
-                    .accessibilityHidden(!isInsecure)
+                if showSearchInput {
+                    Image(systemName: iconSymbol)
+                        .font(.system(size: 12, weight: .semibold))
+                        .foregroundStyle(iconColor)
+                        .accessibilityHidden(true)
 
-                if editingAddress || tab.isOnStartPage {
-                    TextField(tab.isOnStartPage && !editingAddress ? "Search" : "Search or enter URL", text: $address)
+                    TextField(tab.isOnStartPage && !isAddressInputActive ? "Search" : "Search or enter URL", text: $address)
                         .font(.system(size: 15))
                         .textInputAutocapitalization(.never)
                         .autocorrectionDisabled()
@@ -424,26 +833,32 @@ struct IOSBrowserView: View {
                         .accessibilityLabel("Address and search, \(tab.displayTitle)")
                         .onSubmit {
                             guard let url = BrowserSession.destination(for: address) else { return }
-                            editingAddress = false
+                            dismissAddressSearch(for: tab)
                             tab.visit(url)
                         }
                 } else {
                     Button {
-                        address = tab.address
-                        editingAddress = true
+                        beginAddressSearch(for: tab)
                     } label: {
-                        Text(tab.siteName ?? tab.displayTitle)
-                            .font(.system(size: 15, weight: .medium))
-                            .lineLimit(1)
-                            .truncationMode(.tail)
-                            .frame(maxWidth: .infinity, alignment: .leading)
-                            .contentShape(.rect)
+                        HStack(spacing: 6) {
+                            Image(systemName: iconSymbol)
+                                .font(.system(size: 12, weight: .semibold))
+                                .foregroundStyle(iconColor)
+                                .accessibilityLabel(isInsecure ? "Connection is not secure" : "")
+                                .accessibilityHidden(!isInsecure)
+                            Text(tab.siteName ?? tab.displayTitle)
+                                .font(.system(size: 15, weight: .medium))
+                                .lineLimit(1)
+                                .truncationMode(.tail)
+                        }
+                        .frame(maxWidth: .infinity, minHeight: 36, alignment: .leading)
+                        .contentShape(.rect)
                     }
                     .buttonStyle(.plain)
-                    .accessibilityLabel("Address and search, \(tab.displayTitle)")
+                    .accessibilityLabel("Search or enter URL, \(tab.displayTitle)")
                 }
 
-                if editingAddress {
+                if isAddressInputActive {
                     if !address.isEmpty {
                         Button {
                             address = ""
@@ -455,8 +870,7 @@ struct IOSBrowserView: View {
                         .accessibilityLabel("Clear address")
                     }
                     Button("Cancel") {
-                        editingAddress = false
-                        address = tab.address
+                        dismissAddressSearch(for: tab)
                     }
                     .font(.system(size: 14, weight: .medium))
                 } else if !tab.isOnStartPage {
@@ -475,7 +889,7 @@ struct IOSBrowserView: View {
                     .padding(.bottom, 1)
             }
 
-            if !editingAddress {
+            if !isAddressInputActive {
                 if !tab.isOnStartPage || session.tabs.count > 1 {
                     Button {
                         session.active.captureThumbnail()
@@ -508,13 +922,24 @@ struct IOSBrowserView: View {
         .padding(.horizontal, 8)
     }
 
+    private func compactTabTitle(for tab: BrowserTab) -> String {
+        if let site = tab.siteName, !site.isEmpty { return site }
+        if tab.isOnStartPage { return "Start" }
+        return tab.page.title.isEmpty ? "Tab" : tab.page.title
+    }
+
     private func compactControls(for tab: BrowserTab) -> some View {
-        HStack(spacing: 4) {
-            if !tab.isOnStartPage {
+        let showBack = !tab.isOnStartPage
+        let showHome = showBack && !tab.isShowingHomepage(session.library.homepage)
+        let leftChrome: CGFloat = (showBack ? 36 : 0) + (showHome ? 32 : 0)
+        let maxToolbarWidth = viewportSize.width > 0 ? min(360, viewportSize.width - 28) : 360
+        let maxStripWidth = max(60, maxToolbarWidth - 82 - leftChrome)
+        return HStack(spacing: 4) {
+            if showBack {
                 iconButton("chevron.left", "Back", disabled: tab.page.backForwardList[-1] == nil) {
                     tab.move(-1)
                 }
-                if !tab.isShowingHomepage(session.library.homepage) {
+                if showHome {
                     iconButton("house", "Home", width: 28) {
                         animateControls {
                             session.goHome()
@@ -523,55 +948,95 @@ struct IOSBrowserView: View {
                     }
                 }
             }
-            Button {
-                animateControls { toolbarExpanded = true }
-            } label: {
-                HStack(spacing: 6) {
-                    Image(systemName: tab.isOnStartPage ? "magnifyingglass" : "globe")
-                        .font(.system(size: 11, weight: .semibold))
-                        .foregroundStyle(.secondary)
-                    Text(tab.siteName ?? "Search")
-                        .font(.system(size: 13, weight: .semibold))
-                        .lineLimit(1)
-                        .truncationMode(.tail)
-                }
-                .frame(maxWidth: .infinity, minHeight: 34)
-                .contentShape(.rect)
-            }
-            .buttonStyle(.plain)
-            .accessibilityLabel("Expand toolbar, \(tab.displayTitle)")
-            .accessibilityValue(tab.transition.awaitingPresentation ? "Loading" : "")
-            .overlay(alignment: .bottom) {
-                AddressLoadingGlow(waiting: tab.transition.awaitingPresentation)
-                    .padding(.horizontal, 10)
-                    .padding(.bottom, 2)
-            }
-
-            if session.tabs.count > 1 {
-                Button {
-                    session.active.captureThumbnail()
-                    showingTabGrid = true
-                } label: {
-                    Text("\(session.tabs.count)")
-                        .font(.system(size: 11, weight: .semibold))
-                        .monospacedDigit()
-                        .foregroundStyle(.secondary)
-                        .padding(.horizontal, 6)
-                        .frame(minWidth: 20, minHeight: 20)
-                        .background(.primary.opacity(contrast == .increased ? 0.16 : 0.10), in: Capsule())
-                        .overlay {
-                            if contrast == .increased {
-                                Capsule().strokeBorder(.primary.opacity(0.45), lineWidth: 1)
+            if session.tabs.count >= 2 {
+                ScrollViewReader { scroll in
+                    ScrollView(.horizontal) {
+                        HStack(spacing: 4) {
+                            ForEach(session.tabs) { slotTab in
+                                let isActive = slotTab === session.active
+                                Button {
+                                    if isActive {
+                                        animateControls { toolbarExpanded = true }
+                                    } else {
+                                        animateControls { session.select(slotTab) }
+                                    }
+                                } label: {
+                                    HStack(spacing: 4) {
+                                        if isActive {
+                                            Image(systemName: slotTab.isOnStartPage ? "magnifyingglass" : "globe")
+                                                .font(.system(size: 10, weight: .semibold))
+                                                .foregroundStyle(.secondary)
+                                        }
+                                        Text(compactTabTitle(for: slotTab))
+                                            .font(.system(size: 12, weight: isActive ? .semibold : .medium))
+                                            .foregroundStyle(isActive ? .primary : .secondary)
+                                            .lineLimit(1)
+                                            .truncationMode(.tail)
+                                    }
+                                    .padding(.horizontal, 9)
+                                    .frame(minWidth: 48, maxWidth: 108, minHeight: 28)
+                                    .background {
+                                        Capsule().fill(
+                                            isActive
+                                                ? Color.blue.opacity(contrast == .increased ? 0.26 : 0.18)
+                                                : Color.primary.opacity(contrast == .increased ? 0.12 : 0.06)
+                                        )
+                                    }
+                                    .overlay {
+                                        if contrast == .increased {
+                                            Capsule().strokeBorder(.primary.opacity(isActive ? 0.55 : 0.30), lineWidth: 1)
+                                        }
+                                    }
+                                    .overlay(alignment: .bottom) {
+                                        if isActive {
+                                            AddressLoadingGlow(waiting: slotTab.transition.awaitingPresentation)
+                                                .padding(.horizontal, 8)
+                                                .padding(.bottom, 1)
+                                        }
+                                    }
+                                    .contentShape(Capsule())
+                                }
+                                .buttonStyle(.plain)
+                                .accessibilityLabel(isActive ? "Expand toolbar, \(slotTab.displayTitle)" : "Switch to \(slotTab.displayTitle)")
+                                .accessibilityValue(isActive && slotTab.transition.awaitingPresentation ? "Loading" : "")
+                                .id(slotTab.id)
                             }
                         }
-                        .frame(minHeight: 34)
-                        .contentShape(.rect)
+                        .frame(height: 34)
+                        .onGeometryChange(for: CGFloat.self, of: { $0.size.width }) { width in
+                            if width > 0 { compactStripWidth = width }
+                        }
+                    }
+                    .scrollIndicators(.hidden)
+                    .frame(width: compactStripWidth > 0 ? min(compactStripWidth, maxStripWidth) : min(160, maxStripWidth))
+                    .onChange(of: session.active.id, initial: true) { _, activeID in
+                        animateControls { scroll.scrollTo(activeID) }
+                    }
+                }
+            } else {
+                Button {
+                    animateControls { toolbarExpanded = true }
+                } label: {
+                    HStack(spacing: 6) {
+                        Image(systemName: tab.isOnStartPage ? "magnifyingglass" : "globe")
+                            .font(.system(size: 11, weight: .semibold))
+                            .foregroundStyle(.secondary)
+                        Text(tab.siteName ?? "Search")
+                            .font(.system(size: 13, weight: .semibold))
+                            .lineLimit(1)
+                            .truncationMode(.tail)
+                    }
+                    .frame(maxWidth: .infinity, minHeight: 34)
+                    .contentShape(.rect)
                 }
                 .buttonStyle(.plain)
-                .onGeometryChange(for: CGRect.self, of: { $0.frame(in: .named("browserViewport")) }) { frame in
-                    if !frame.isEmpty { tabsButtonFrame = frame }
+                .accessibilityLabel("Expand toolbar, \(tab.displayTitle)")
+                .accessibilityValue(tab.transition.awaitingPresentation ? "Loading" : "")
+                .overlay(alignment: .bottom) {
+                    AddressLoadingGlow(waiting: tab.transition.awaitingPresentation)
+                        .padding(.horizontal, 10)
+                        .padding(.bottom, 2)
                 }
-                .accessibilityLabel("\(session.tabs.count) open tabs")
             }
 
             iconButton("plus", "New Tab", width: 28, action: openNewTab)
@@ -652,6 +1117,9 @@ struct IOSBrowserView: View {
             }
 
             Divider()
+            if siteBottomBarHeight > 0 && !tab.isOnStartPage {
+                Label("Site Bottom Bar Detected", systemImage: "menubar.dock.rectangle")
+            }
             Button(toolbarAtTop ? "Move Toolbar to Bottom" : "Move Toolbar to Top",
                    systemImage: toolbarAtTop ? "arrow.down.to.line" : "arrow.up.to.line") {
                 animateControls { toolbarAtTop.toggle() }
@@ -919,6 +1387,9 @@ private struct IOSDraggableToolbar<Content: View>: View {
     let dockAtTop: Bool
     let isExpanded: Bool
     let useCompactWidth: Bool
+    let compactTabCount: Int
+    let isZoomResetMode: Bool
+    let extraBottomOffset: CGFloat
     let isHidden: Bool
     let canSwipeTabs: Bool
     let canDragVertically: Bool
@@ -927,9 +1398,10 @@ private struct IOSDraggableToolbar<Content: View>: View {
     let reduceTransparency: Bool
     let contrast: ColorSchemeContrast
     let onTabSwipeStart: () -> Void
-    let onTabSwipeStep: (Int) -> Void
-    let onTabSwipeEnd: () -> Void
-    let onFlickUpCloseTab: () -> Void
+    let onTabSwipeChanged: (CGFloat) -> Void
+    let onTabSwipeEnded: (CGFloat, CGFloat) -> Void
+    let onVerticalLiftChanged: (CGFloat) -> Void
+    let onVerticalLiftEnded: (CGFloat, CGFloat) -> Void
     let onSwipeDownHideToolbar: () -> Void
     let onLongPressTabGrid: () -> Void
     @ViewBuilder let content: () -> Content
@@ -939,7 +1411,7 @@ private struct IOSDraggableToolbar<Content: View>: View {
     @State private var longPressTriggered = false
 
     private var flickProgress: CGFloat {
-        min(1, max(0, -verticalDragOffset / 60))
+        min(1, max(0, -verticalDragOffset / 120))
     }
 
     private var hideDragProgress: CGFloat {
@@ -973,30 +1445,34 @@ private struct IOSDraggableToolbar<Content: View>: View {
                     .allowsHitTesting(gestureMode == .undecided && !longPressTriggered)
                     .clipped()
             }
-            .frame(maxWidth: useCompactWidth ? 250 : 540)
+            .frame(maxWidth: (isZoomResetMode || (useCompactWidth && compactTabCount >= 2)) ? nil : (useCompactWidth ? 250 : 540))
             .contentShape(Capsule())
             .highPriorityGesture(drag)
             .highPriorityGesture(longPress)
             .padding(.horizontal, 14)
             .padding(.top, dockAtTop ? 8 : 0)
-            .padding(.bottom, dockAtTop ? 0 : 10)
-            .scaleEffect(1 - flickProgress * 0.04)
-            .opacity(isHidden ? 0 : (1 - flickProgress * 0.28 - hideDragProgress * 0.4))
-            .offset(y: isHidden ? (dockAtTop ? -100 : 110) : verticalDragOffset)
+            .padding(.bottom, dockAtTop ? 0 : (10 + extraBottomOffset))
+            .scaleEffect(1 - flickProgress * 0.05)
+            .opacity(isHidden ? 0 : (1 - flickProgress * 0.55 - hideDragProgress * 0.4))
+            .offset(y: isHidden ? (dockAtTop ? -100 : 110) : max(-44, verticalDragOffset))
             .allowsHitTesting(!isHidden)
             if dockAtTop { Spacer(minLength: 0) }
         }
+        .animation(reduceMotion ? nil : .spring(duration: 0.42, bounce: 0.16), value: isZoomResetMode)
         .animation(reduceMotion ? nil : .spring(duration: 0.36, bounce: 0.14), value: useCompactWidth)
+        .animation(reduceMotion ? nil : .spring(duration: 0.36, bounce: 0.14), value: compactTabCount)
         .animation(reduceMotion ? nil : .spring(duration: 0.36, bounce: 0.14), value: isExpanded)
         .animation(reduceMotion ? nil : .spring(duration: 0.32, bounce: 0.08), value: isHidden)
         .animation(reduceMotion ? nil : .spring(duration: 0.34, bounce: 0.12), value: dockAtTop)
+        .animation(reduceMotion ? nil : .spring(duration: 0.34, bounce: 0.12), value: extraBottomOffset)
     }
 
     @ViewBuilder
     private func surface<Inner: View>(@ViewBuilder _ inner: () -> Inner) -> some View {
+        let pillHeight: CGFloat = isZoomResetMode ? 44 : 50
         if reduceTransparency || contrast == .increased {
             inner()
-                .frame(height: 50)
+                .frame(height: pillHeight)
                 .background(Color(uiColor: .secondarySystemBackground), in: Capsule())
                 .overlay {
                     Capsule().strokeBorder(.primary.opacity(contrast == .increased ? 0.78 : 0.24))
@@ -1004,7 +1480,7 @@ private struct IOSDraggableToolbar<Content: View>: View {
                 .shadow(color: .black.opacity(0.18), radius: 14, y: 6)
         } else {
             inner()
-                .frame(height: 50)
+                .frame(height: pillHeight)
                 .glassEffect(.regular.interactive(), in: .capsule)
         }
     }
@@ -1014,20 +1490,25 @@ private struct IOSDraggableToolbar<Content: View>: View {
         let dy = value.translation.height
 
         if gestureMode == .undecided {
-            if canSwipeTabs && abs(dx) >= 14 && abs(dx) > abs(dy) * 1.4 {
+            if canSwipeTabs && abs(dx) >= 12 && abs(dx) > abs(dy) * 1.3 {
                 gestureMode = .tabSwipe
                 onTabSwipeStart()
-            } else if canDragVertically && abs(dy) >= 14 && abs(dy) > abs(dx) * 1.4 {
+            } else if canDragVertically && abs(dy) >= 12 && abs(dy) > abs(dx) * 1.3 {
                 gestureMode = .verticalDrag
             }
         }
 
         switch gestureMode {
         case .tabSwipe:
-            onTabSwipeStep(Int((dx / 64).rounded()))
+            onTabSwipeChanged(dx)
         case .verticalDrag:
-            // Upward flick closes the current tab; downward swipe hides the toolbar fullscreen.
-            verticalDragOffset = max(-84, min(90, dy * 0.65))
+            if dy < 0 {
+                verticalDragOffset = dy * 0.25
+                onVerticalLiftChanged(dy)
+            } else {
+                verticalDragOffset = min(90, dy * 0.65)
+                onVerticalLiftChanged(0)
+            }
         case .undecided:
             break
         }
@@ -1039,17 +1520,19 @@ private struct IOSDraggableToolbar<Content: View>: View {
 
         switch mode {
         case .tabSwipe:
-            onTabSwipeEnd()
+            onTabSwipeEnded(value.translation.width, value.predictedEndTranslation.width)
         case .verticalDrag:
-            let shouldClose = value.translation.height < -56 || value.predictedEndTranslation.height < -110
             let shouldHide = value.translation.height > 40 || value.predictedEndTranslation.height > 85
             withAnimation(reduceMotion ? nil : .spring(duration: 0.30, bounce: 0.12)) {
                 verticalDragOffset = 0
             }
-            if shouldClose {
-                onFlickUpCloseTab()
-            } else if shouldHide {
-                onSwipeDownHideToolbar()
+            if value.translation.height < 0 {
+                onVerticalLiftEnded(value.translation.height, value.predictedEndTranslation.height)
+            } else {
+                onVerticalLiftChanged(0)
+                if shouldHide {
+                    onSwipeDownHideToolbar()
+                }
             }
         case .undecided:
             verticalDragOffset = 0

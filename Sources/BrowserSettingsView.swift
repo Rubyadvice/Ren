@@ -58,6 +58,7 @@ struct BrowserSettingsView: View {
                 }
                 .pickerStyle(.segmented)
                 Toggle("Weather Sky start page background", isOn: $library.weatherSkyBackgroundEnabled)
+                Toggle("Category-colored bookmark icons", isOn: $library.categoryBookmarkIconsEnabled)
                 if library.weatherSkyBackgroundEnabled {
                     Picker("Weather", selection: $library.weatherSkyScene) {
                         ForEach(WeatherSkyScene.allCases) { scene in

@@ -59,9 +59,9 @@ final class BrowserTab: Identifiable {
             configuration.defaultNavigationPreferences.isGlobalPrivacyControlEnabled = globalPrivacyControlEnabled
         }
         configuration.defaultNavigationPreferences.preferredHTTPSNavigationPolicy = .automaticFallbackToHTTP
+        #if os(macOS)
         // Keep WebKit's platform identity and add Safari compatibility tokens.
         let hostVersion = ProcessInfo.processInfo.operatingSystemVersion
-        #if os(macOS)
         zoomPercent = 110
         let safariVersion = Bundle(path: "/Applications/Safari.app")?
             .object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String
@@ -70,8 +70,6 @@ final class BrowserTab: Identifiable {
         #else
         zoomPercent = 100
         configuration.mediaPlaybackBehavior = .allowsInlinePlayback
-        configuration.applicationNameForUserAgent =
-            "Version/\(hostVersion.majorVersion).\(hostVersion.minorVersion) Mobile/15E148 Safari/604.1"
         #endif
         pageScripts = configuration.userContentController
         if trackerBlockingEnabled, let prepared = WebPerformanceBoost.preparedTrackerRuleList {

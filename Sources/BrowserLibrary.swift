@@ -35,6 +35,18 @@ enum AppearanceMode: String, CaseIterable, Codable, Sendable {
     #endif
 }
 
+enum SiteBottomBarBehavior: String, CaseIterable, Codable, Sendable {
+    case floatAbove, moveToTop, off
+
+    var label: String {
+        switch self {
+        case .floatAbove: "Float Above"
+        case .moveToTop: "Move to Top"
+        case .off: "Off"
+        }
+    }
+}
+
 struct BookmarkFolderNode: Identifiable, Equatable {
     let fullPath: String
     let name: String
@@ -105,6 +117,12 @@ final class BrowserLibrary {
     var weatherSkyBackgroundEnabled: Bool {
         didSet { defaults.set(weatherSkyBackgroundEnabled, forKey: "weatherSkyBackgroundEnabled") }
     }
+    var categoryBookmarkIconsEnabled: Bool {
+        didSet { defaults.set(categoryBookmarkIconsEnabled, forKey: "categoryBookmarkIconsEnabled") }
+    }
+    var siteBottomBarBehavior: SiteBottomBarBehavior {
+        didSet { defaults.set(siteBottomBarBehavior.rawValue, forKey: "siteBottomBarBehavior") }
+    }
     var adaptiveDarkModeEnabled: Bool {
         didSet { defaults.set(adaptiveDarkModeEnabled, forKey: "adaptiveDarkModeEnabled") }
     }
@@ -157,6 +175,9 @@ final class BrowserLibrary {
         let initialAppearance = defaults.string(forKey: "appearance").flatMap(AppearanceMode.init(rawValue:)) ?? .system
         appearance = initialAppearance
         weatherSkyBackgroundEnabled = defaults.object(forKey: "weatherSkyBackgroundEnabled") as? Bool ?? false
+        categoryBookmarkIconsEnabled = defaults.object(forKey: "categoryBookmarkIconsEnabled") as? Bool ?? false
+        siteBottomBarBehavior = defaults.string(forKey: "siteBottomBarBehavior")
+            .flatMap(SiteBottomBarBehavior.init(rawValue:)) ?? .floatAbove
         adaptiveDarkModeEnabled = defaults.object(forKey: "adaptiveDarkModeEnabled") as? Bool ?? true
         renBirdEnabled = defaults.object(forKey: "renBirdEnabled") as? Bool ?? true
         renBirdSoundEnabled = defaults.object(forKey: "renBirdSoundEnabled") as? Bool ?? true

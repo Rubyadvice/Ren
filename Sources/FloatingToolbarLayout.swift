@@ -3,19 +3,28 @@ import CoreGraphics
 struct FloatingToolbarLayout {
     static let height: CGFloat = 44
     static let compactWidth: CGFloat = 282
+    static let maxCompactMultiTabWidth: CGFloat = 480
     static let bottomCenter = CGPoint(x: 0.5, y: 1)
 
     let width: CGFloat
+    let maxWidth: CGFloat
     private let horizontal: ClosedRange<CGFloat>
     private let vertical: ClosedRange<CGFloat>
 
-    init(viewport: CGSize, expanded: Bool, slotCount: Int = 2, isStartPage: Bool = false) {
+    init(
+        viewport: CGSize,
+        expanded: Bool,
+        slotCount: Int = 2,
+        tabCount: Int = 1,
+        isStartPage: Bool = false,
+        measuredWidth: CGFloat? = nil
+    ) {
         let sideInset: CGFloat = 16
         let topInset: CGFloat = 48
         let bottomInset: CGFloat = 16
 
         let targetWidth: CGFloat = if !expanded {
-            Self.compactWidth
+            tabCount <= 1 ? Self.compactWidth : Self.maxCompactMultiTabWidth
         } else if isStartPage && slotCount <= 1 {
             Self.compactWidth
         } else if slotCount <= 1 {
@@ -25,7 +34,12 @@ struct FloatingToolbarLayout {
         } else {
             620
         }
-        width = max(0, min(targetWidth, viewport.width - sideInset * 2))
+        maxWidth = max(0, min(targetWidth, viewport.width - sideInset * 2))
+        if !expanded && tabCount >= 2, let measuredWidth, measuredWidth > 0 {
+            width = min(measuredWidth, maxWidth)
+        } else {
+            width = maxWidth
+        }
         let left = sideInset + width / 2
         let top = topInset + Self.height / 2
         horizontal = left...max(left, viewport.width - left)

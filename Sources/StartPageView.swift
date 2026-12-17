@@ -25,7 +25,7 @@ struct StartPageView: View {
     @State private var dragLocation: CGPoint = .zero
     @State private var dragGrabOffset: CGSize = .zero
 
-    private let columns = [GridItem(.adaptive(minimum: 176), spacing: 12)]
+    private let columns = [GridItem(.adaptive(minimum: 124, maximum: 142), spacing: 10)]
 
     private var canvasBackground: Color {
         colorScheme == .dark
@@ -143,9 +143,7 @@ struct StartPageView: View {
             }
         }
         .background {
-            if usesSkyBackground {
-                SkyBackgroundView(scene: library.weatherSkyScene)
-            } else {
+            if !usesSkyBackground {
                 canvasBackground
                     .ignoresSafeArea()
                     .allowsHitTesting(false)
@@ -258,7 +256,7 @@ struct StartPageView: View {
     }
 
     private func bookmarkGrid(_ items: [Bookmark], folder: String?) -> some View {
-        LazyVGrid(columns: columns, spacing: 12) {
+        LazyVGrid(columns: columns, spacing: 10) {
             ForEach(items) { bookmark in
                 bookmarkTile(bookmark, inFolder: folder, siblings: items)
             }
@@ -278,15 +276,24 @@ struct StartPageView: View {
         let isHovered = hoveredTileID == bookmark.id && draggingID == nil
         let offset = dragOffset(for: bookmark.id)
 
-        let tileContent = HStack(spacing: 8) {
-            Image(systemName: "globe")
-                .font(.system(size: 15, weight: .medium))
-                .foregroundStyle(iconTint)
-                .accessibilityHidden(true)
+        let useCategoryIcons = library.categoryBookmarkIconsEnabled
+        let category: BookmarkCategory? = useCategoryIcons
+            ? BookmarkCategory.classify(url: bookmark.url, title: bookmark.title, folder: folder ?? bookmark.folder)
+            : nil
+
+        let tileContent = HStack(spacing: useCategoryIcons ? 8 : 7) {
+            if let category {
+                CategoryBookmarkBadge(url: bookmark.url, category: category, diameter: 26)
+            } else {
+                Image(systemName: "globe")
+                    .font(.system(size: 14, weight: .medium))
+                    .foregroundStyle(iconTint)
+                    .accessibilityHidden(true)
+            }
 
             VStack(alignment: .leading, spacing: 2) {
                 Text(bookmark.title)
-                    .font(.subheadline.weight(usesSkyBackground ? .semibold : .medium))
+                    .font(.system(size: 13, weight: usesSkyBackground || useCategoryIcons ? .semibold : .medium))
                     .lineLimit(1)
 
                 if isHovered {
@@ -299,10 +306,15 @@ struct StartPageView: View {
             }
         }
         .animation(reduceMotion ? nil : .spring(duration: 0.24, bounce: 0.08), value: isHovered)
-        .padding(.horizontal, 12)
-        .frame(maxWidth: .infinity, minHeight: 52, maxHeight: 52, alignment: .center)
+        .padding(.horizontal, 10)
+        .frame(
+            maxWidth: .infinity,
+            minHeight: 48,
+            maxHeight: 48,
+            alignment: useCategoryIcons ? .leading : .center
+        )
 
-        return tileSurface(tileContent, cornerRadius: 12, isDragging: isDragging)
+        return tileSurface(tileContent, cornerRadius: useCategoryIcons ? 13 : 12, isDragging: isDragging, category: category)
         .contentShape(.rect)
         .onHover { inside in
             hoveredTileID = inside ? bookmark.id : (hoveredTileID == bookmark.id ? nil : hoveredTileID)
@@ -415,25 +427,71 @@ struct StartPageView: View {
     }
 
     @ViewBuilder
-    private func tileSurface<Content: View>(_ content: Content, cornerRadius: CGFloat, isDragging: Bool) -> some View {
+    private func tileSurface<Content: View>(
+        _ content: Content,
+        cornerRadius: CGFloat,
+        isDragging: Bool,
+        category: BookmarkCategory? = nil
+    ) -> some View {
         if usesSkyBackground {
             if reduceTransparency || contrast == .increased {
                 content
                     .background(.regularMaterial, in: .rect(cornerRadius: cornerRadius))
                     .overlay {
                         RoundedRectangle(cornerRadius: cornerRadius)
-                            .strokeBorder(isDragging ? Color.accentColor.opacity(0.75) : tileBorder, lineWidth: isDragging ? 1.5 : 1)
+                            .strokeBorder(
+                                isDragging
+                                    ? Color.accentColor.opacity(0.75)
+                                    : (category?.canvasTileBorder(colorScheme: colorScheme, increasedContrast: contrast == .increased) ?? tileBorder),
+                                lineWidth: isDragging ? 1.5 : 1
+                            )
                             .allowsHitTesting(false)
                     }
             } else {
+                let glass: Glass = if let category {
+                    .regular.tint(category.glassTint(prefersLightContent: sky.prefersLightContent)).interactive()
+                } else {
+                    .regular.interactive()
+                }
                 content
-                    .glassEffect(.regular.interactive(), in: .rect(cornerRadius: cornerRadius))
+                    .glassEffect(glass, in: .rect(cornerRadius: cornerRadius))
                     .overlay {
                         if isDragging {
                             RoundedRectangle(cornerRadius: cornerRadius)
                                 .strokeBorder(Color.accentColor.opacity(0.75), lineWidth: 1.5)
                                 .allowsHitTesting(false)
                         }
+                    }
+            }
+        } else if let category {
+            if reduceTransparency || contrast == .increased {
+                content
+                    .background(category.canvasTileFill(colorScheme: colorScheme), in: .rect(cornerRadius: cornerRadius))
+                    .overlay {
+                        RoundedRectangle(cornerRadius: cornerRadius)
+                            .strokeBorder(
+                                isDragging
+                                    ? Color.accentColor.opacity(0.65)
+                                    : category.canvasTileBorder(colorScheme: colorScheme, increasedContrast: contrast == .increased),
+                                lineWidth: isDragging ? 1.5 : 1
+                            )
+                            .allowsHitTesting(false)
+                    }
+            } else {
+                content
+                    .glassEffect(
+                        .regular.tint(category.canvasTileFill(colorScheme: colorScheme)).interactive(),
+                        in: .rect(cornerRadius: cornerRadius)
+                    )
+                    .overlay {
+                        RoundedRectangle(cornerRadius: cornerRadius)
+                            .strokeBorder(
+                                isDragging
+                                    ? Color.accentColor.opacity(0.65)
+                                    : category.canvasTileBorder(colorScheme: colorScheme, increasedContrast: false),
+                                lineWidth: isDragging ? 1.5 : 0.75
+                            )
+                            .allowsHitTesting(false)
                     }
             }
         } else {

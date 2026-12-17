@@ -95,6 +95,7 @@ final class SkyEnvironment {
 /// (or permanently, if Metal is unavailable).
 struct SkyBackgroundView: View {
     var scene: WeatherSkyScene
+    var isActive: Bool = true
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var gpu: SkyGPU?
     @State private var ready = false
@@ -109,7 +110,7 @@ struct SkyBackgroundView: View {
             }
             if let gpu {
                 SkyMetalRepresentable(gpu: gpu, scene: shown, tier: env.tier, lensEffects: env.lensEffects,
-                                      reduceMotion: reduceMotion, onReady: {
+                                      reduceMotion: reduceMotion, isActive: isActive, onReady: {
                                           withAnimation(.easeInOut(duration: 0.6)) { ready = true }
                                       })
                     .opacity(ready ? 1 : 0)
@@ -149,11 +150,13 @@ final class SkyMetalView: MTKView {
 
     // Lifecycle
     private var visible = true
+    private var externallyActive = true
     private var hasFocus = true
     private var appActive = true
     var reduceMotion = false { didSet { if reduceMotion != oldValue { updatePacing(); burst() } } }
     private var burstFrames = 0
     private var wasShowing = false
+    private var hasPlayedInitialIntro = false
     private var burstTimer: Timer?
     private var observers: [NSObjectProtocol] = []
     /// At most three frames queued on the GPU. When all three are busy the frame is skipped
@@ -209,15 +212,25 @@ final class SkyMetalView: MTKView {
         }
     }
 
+    func setExternallyActive(_ active: Bool) {
+        guard externallyActive != active else { return }
+        externallyActive = active
+        updatePacing()
+        if active { burst() }
+    }
+
     // MARK: Pacing
 
     /// Pauses when nothing can see the sky, idles when unfocused, and in Reduce Motion
     /// draws a short burst (to converge the clouds) every few minutes instead of animating.
     private func updatePacing() {
-        let canShow = visible && appActive && window != nil
-        // Coming back into view (not just regaining focus) replays the cloud intro.
+        let canShow = visible && externallyActive && appActive && window != nil
+        // Play the cloud intro once on first appearance; subsequent reveals resume seamlessly.
         if canShow && !wasShowing {
-            renderer.playIntro()
+            if !hasPlayedInitialIntro {
+                hasPlayedInitialIntro = true
+                renderer.playIntro()
+            }
             renderer.resetClock()
         }
         wasShowing = canShow
@@ -386,6 +399,7 @@ private struct SkyMetalRepresentable: NSViewRepresentable {
     let tier: SkyQualityTier
     let lensEffects: Bool
     let reduceMotion: Bool
+    let isActive: Bool
     let onReady: () -> Void
 
     func makeNSView(context: Context) -> SkyMetalView {
@@ -400,6 +414,7 @@ private struct SkyMetalRepresentable: NSViewRepresentable {
     private func update(_ v: SkyMetalView) {
         v.configure(scene: scene, tier: tier, lensEffects: lensEffects)
         v.reduceMotion = reduceMotion
+        v.setExternallyActive(isActive)
     }
 }
 #else
@@ -409,6 +424,7 @@ private struct SkyMetalRepresentable: UIViewRepresentable {
     let tier: SkyQualityTier
     let lensEffects: Bool
     let reduceMotion: Bool
+    let isActive: Bool
     let onReady: () -> Void
 
     func makeUIView(context: Context) -> SkyMetalView {
@@ -423,6 +439,7 @@ private struct SkyMetalRepresentable: UIViewRepresentable {
     private func update(_ v: SkyMetalView) {
         v.configure(scene: scene, tier: tier, lensEffects: lensEffects)
         v.reduceMotion = reduceMotion
+        v.setExternallyActive(isActive)
     }
 }
 #endif
