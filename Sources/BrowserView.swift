@@ -13,18 +13,6 @@ private struct TabSwitcherState: Equatable {
     var offset: Int
 }
 
-private struct TabTearOffState: Equatable {
-    let tabID: UUID
-    let title: String
-    let subtitle: String
-    let startCenter: CGPoint
-    var currentLocation: CGPoint
-    let pillWidth: CGFloat
-    var isDetached: Bool = false
-    var isSettling: Bool = false
-    var isCommitting: Bool = false
-}
-
 struct BrowserView: View {
     @State private var session: BrowserSession
     @State private var detachedToken: UUID?
@@ -37,8 +25,8 @@ struct BrowserView: View {
     @State private var compactStripWidth: CGFloat = 0
     @State private var requestedAddressFocus: AddressFocusRequest?
     @State private var tabSwitcher: TabSwitcherState?
-    @State private var tearOff: TabTearOffState?
-    @State private var tearOffTab: BrowserTab?
+    @State private var tearOffTabID: UUID?
+    @State private var tearOffDetached = false
     @State private var tearOffTask: Task<Void, Never>?
     @State private var pinchProgress: CGFloat = 0
     @State private var viewportSize: CGSize = .zero
@@ -83,7 +71,7 @@ struct BrowserView: View {
     }
 
     private var tabStripVisible: Bool {
-        tabStripPinned || toolbarExpanded || editingTabID != nil || showingTabOverview
+        tabStripPinned || toolbarExpanded || editingTabID != nil || showingTabOverview || tearOffTabID != nil
     }
 
     var body: some View {
@@ -177,13 +165,6 @@ struct BrowserView: View {
             }
             .overlay {
                 if showsControls && tab.page.fullscreenState == .notInFullscreen { floatingToolbar }
-            }
-            .overlay {
-                if let tearOff, let tearOffTab {
-                    tabTearOffPreview(state: tearOff, tab: tearOffTab)
-                        .allowsHitTesting(false)
-                        .zIndex(20)
-                }
             }
             .overlay {
                 if let minimizingFlight {
@@ -718,10 +699,10 @@ struct BrowserView: View {
             .contentShape(Capsule())
         }
         .buttonStyle(.plain)
-        .opacity(tearOff?.tabID == tab.id ? (tearOff?.isDetached == true ? 0.16 : 0.36) : 1)
-        .scaleEffect(tearOff?.tabID == tab.id ? 0.94 : 1)
-        .animation(reduceMotion ? nil : .spring(duration: 0.28, bounce: 0.12), value: tearOff?.tabID == tab.id)
-        .animation(reduceMotion ? nil : .spring(duration: 0.28, bounce: 0.12), value: tearOff?.isDetached)
+        .opacity(tearOffTabID == tab.id ? (tearOffDetached ? 0.16 : 0.36) : 1)
+        .scaleEffect(tearOffTabID == tab.id ? 0.94 : 1)
+        .animation(reduceMotion ? nil : .spring(duration: 0.28, bounce: 0.12), value: tearOffTabID == tab.id)
+        .animation(reduceMotion ? nil : .spring(duration: 0.28, bounce: 0.12), value: tearOffDetached)
         .onGeometryChange(for: CGRect.self, of: { $0.frame(in: .named("browserViewport")) }) { frame in
             guard !frame.isEmpty else { return }
             tabBarFrames[tab.id] = frame
@@ -826,10 +807,10 @@ struct BrowserView: View {
                                             Capsule().fill(isActiveSlot ? activeTabTint : .primary.opacity(0.06))
                                         }
                                     }
-                                    .opacity(minimizingFlight?.tabID == tab.id ? 0 : (tearOff?.tabID == tab.id ? (tearOff?.isDetached == true ? 0.16 : 0.36) : 1))
-                                    .scaleEffect(tearOff?.tabID == tab.id ? 0.94 : 1)
-                                    .animation(reduceMotion ? nil : .spring(duration: 0.28, bounce: 0.12), value: tearOff?.tabID == tab.id)
-                                    .animation(reduceMotion ? nil : .spring(duration: 0.28, bounce: 0.12), value: tearOff?.isDetached)
+                                    .opacity(minimizingFlight?.tabID == tab.id ? 0 : (tearOffTabID == tab.id ? (tearOffDetached ? 0.16 : 0.36) : 1))
+                                    .scaleEffect(tearOffTabID == tab.id ? 0.94 : 1)
+                                    .animation(reduceMotion ? nil : .spring(duration: 0.28, bounce: 0.12), value: tearOffTabID == tab.id)
+                                    .animation(reduceMotion ? nil : .spring(duration: 0.28, bounce: 0.12), value: tearOffDetached)
                                     .onGeometryChange(for: CGRect.self, of: { $0.frame(in: .named("browserViewport")) }) { frame in
                                         guard !frame.isEmpty else { return }
                                         tabBarFrames[tab.id] = frame
@@ -1192,7 +1173,7 @@ struct BrowserView: View {
     }
 
     private func updateToolbarHover() async {
-        guard !session.isScrolling, !showingTabOverview, let pointerOverToolbar else { return }
+        guard !session.isScrolling, !showingTabOverview, tearOffTabID == nil, let pointerOverToolbar else { return }
         if pointerOverToolbar {
             guard session.tabs.count > 1,
                   showsControls,
@@ -1200,7 +1181,7 @@ struct BrowserView: View {
             animateControls { toolbarExpanded = true }
         } else {
             try? await Task.sleep(for: .milliseconds(180))
-            guard !Task.isCancelled && self.pointerOverToolbar == false && !tabStripPinned else { return }
+            guard !Task.isCancelled && self.pointerOverToolbar == false && !tabStripPinned && tearOffTabID == nil else { return }
             animateControls { toolbarExpanded = false }
         }
     }
@@ -1534,197 +1515,58 @@ struct BrowserView: View {
         DragGesture(minimumDistance: 8, coordinateSpace: .named("browserViewport"))
             .onChanged { value in
                 guard session.tabs.count > 1, editingTabID != tab.id else { return }
-                if tearOff == nil {
+                let controller = TabTearOffController.shared
+                if controller.activeTabID == nil {
                     tearOffTask?.cancel()
-                    if tab.thumbnail == nil && !tab.isOnStartPage {
-                        tab.captureThumbnail()
-                    }
-                    let frame = tabBarFrames[tab.id]
-                    let startCenter = frame.map { CGPoint(x: $0.midX, y: $0.midY) } ?? value.startLocation
-                    let width = max(92, min(210, frame?.width ?? 140))
-                    tearOffTab = tab
-                    tearOff = TabTearOffState(
-                        tabID: tab.id,
-                        title: tab.siteName ?? tab.displayTitle,
-                        subtitle: tab.page.url?.host() ?? "Start Page",
-                        startCenter: startCenter,
-                        currentLocation: value.location,
-                        pillWidth: width
+                    let mouse = NSEvent.mouseLocation
+                    let startScreen = CGPoint(
+                        x: mouse.x - value.translation.width,
+                        y: mouse.y + value.translation.height
                     )
-                }
-                guard var current = tearOff, current.tabID == tab.id, !current.isSettling else { return }
-                let dx = value.location.x - current.startCenter.x
-                let dy = value.location.y - current.startCenter.y
-                let distance = hypot(dx, dy)
-                let nowDetached = abs(dy) > 42 || distance > 58
-                if nowDetached != current.isDetached {
-                    if nowDetached {
-                        NSHapticFeedbackManager.defaultPerformer.perform(.alignment, performanceTime: .default)
-                    }
-                    withAnimation(reduceMotion ? nil : .spring(duration: 0.34, bounce: 0.16)) {
-                        tearOff?.isDetached = nowDetached
-                        tearOff?.currentLocation = value.location
-                    }
+                    let width = max(92, min(210, tabBarFrames[tab.id]?.width ?? 140))
+                    let sourceWindow = NSApp.keyWindow ?? NSApp.mainWindow
+                    controller.begin(
+                        tab: tab,
+                        siteTint: siteBrandTint(for: tab),
+                        pillWidth: width,
+                        startScreenPoint: startScreen,
+                        sourceWindow: sourceWindow,
+                        colorScheme: colorScheme,
+                        reduceMotion: reduceMotion,
+                        reduceTransparency: reduceTransparency,
+                        highContrast: contrast == .increased,
+                        onStateChange: { activeID, detached in
+                            tearOffTabID = activeID
+                            tearOffDetached = detached
+                        },
+                        onCommit: { dropScreenPoint, windowSize in
+                            commitTabTearOff(tab: tab, dropScreenPoint: dropScreenPoint, windowSize: windowSize)
+                        }
+                    )
                 } else {
-                    current.currentLocation = value.location
-                    tearOff = current
+                    controller.updateFromGesture(tab: tab)
                 }
             }
             .onEnded { _ in
-                guard let current = tearOff, current.tabID == tab.id, !current.isSettling else { return }
-                if current.isDetached {
-                    let dropScreenPoint = NSEvent.mouseLocation
-                    let windowSize = NSApp.keyWindow?.frame.size ?? CGSize(width: 1100, height: 760)
-                    withAnimation(reduceMotion ? nil : .spring(duration: 0.24, bounce: 0.08)) {
-                        tearOff?.isSettling = true
-                        tearOff?.isCommitting = true
-                    }
-                    tearOffTask?.cancel()
-                    tearOffTask = Task { @MainActor in
-                        animateControls {
-                            _ = session.detach(tab)
-                        }
-                        // Yield one runloop turn so the source window cleanly unmounts the tab's WebView
-                        // before the new window attaches the live WebPage.
-                        await Task.yield()
-                        let placement = DetachedWindowPlacement(screenPoint: dropScreenPoint, size: windowSize)
-                        let token = DetachedTabHandoff.shared.stage(tab: tab, placement: placement)
-                        openWindow(id: "detached-browser", value: token)
-                        try? await Task.sleep(for: .milliseconds(reduceMotion ? 10 : 220))
-                        guard !Task.isCancelled else { return }
-                        tearOff = nil
-                        tearOffTab = nil
-                    }
-                } else {
-                    withAnimation(reduceMotion ? nil : .spring(duration: 0.30, bounce: 0.14)) {
-                        tearOff?.isSettling = true
-                        tearOff?.isDetached = false
-                        tearOff?.currentLocation = current.startCenter
-                    }
-                    tearOffTask?.cancel()
-                    tearOffTask = Task { @MainActor in
-                        try? await Task.sleep(for: .milliseconds(reduceMotion ? 10 : 280))
-                        guard !Task.isCancelled else { return }
-                        tearOff = nil
-                        tearOffTab = nil
-                    }
-                }
+                TabTearOffController.shared.endFromGesture(tabID: tab.id)
             }
     }
 
-    @ViewBuilder
-    private func tabTearOffPreview(state: TabTearOffState, tab: BrowserTab) -> some View {
-        let siteTint = siteBrandTint(for: tab)
-        let cardWidth: CGFloat = state.isDetached ? 236 : state.pillWidth
-        let cardHeight: CGFloat = state.isDetached ? 154 : 30
-        let cornerRadius: CGFloat = state.isDetached ? 18 : 15
-
-        ZStack {
-            if state.isDetached {
-                VStack(spacing: 0) {
-                    ZStack {
-                        if let thumbnail = tab.thumbnail {
-                            Image(platformImage: thumbnail)
-                                .resizable()
-                                .aspectRatio(contentMode: .fill)
-                                .frame(width: cardWidth, height: cardHeight - 36)
-                                .clipped()
-                        } else {
-                            LinearGradient(
-                                colors: [
-                                    (siteTint ?? Color.accentColor).opacity(colorScheme == .dark ? 0.24 : 0.18),
-                                    Color(nsColor: .windowBackgroundColor).opacity(0.65)
-                                ],
-                                startPoint: .topLeading,
-                                endPoint: .bottomTrailing
-                            )
-                            VStack(spacing: 6) {
-                                Image(systemName: tab.isOnStartPage ? "sparkles" : "globe")
-                                    .font(.system(size: 22, weight: .light))
-                                    .foregroundStyle(siteTint?.opacity(0.90) ?? .secondary)
-                                Text(state.subtitle)
-                                    .font(.system(size: 11, weight: .medium))
-                                    .foregroundStyle(.secondary)
-                                    .lineLimit(1)
-                            }
-                            .padding(.horizontal, 12)
-                        }
-                    }
-                    .frame(width: cardWidth, height: cardHeight - 36)
-                    .clipped()
-
-                    HStack(spacing: 6) {
-                        Image(systemName: "macwindow.badge.plus")
-                            .font(.system(size: 11, weight: .semibold))
-                            .foregroundStyle(siteTint?.opacity(0.92) ?? Color.accentColor)
-                        Text(state.title)
-                            .font(.system(size: 12, weight: .semibold))
-                            .lineLimit(1)
-                            .truncationMode(.tail)
-                        Spacer(minLength: 4)
-                        Text("New Window")
-                            .font(.system(size: 10, weight: .medium))
-                            .foregroundStyle(.secondary)
-                    }
-                    .padding(.horizontal, 11)
-                    .frame(height: 36)
-                }
-                .transition(.opacity)
-            } else {
-                HStack(spacing: 6) {
-                    Image(systemName: tab.isOnStartPage ? "magnifyingglass" : "globe")
-                        .font(.system(size: 11, weight: .semibold))
-                        .foregroundStyle(siteTint?.opacity(0.92) ?? .secondary)
-                    Text(state.title)
-                        .font(.system(size: 12, weight: .semibold))
-                        .lineLimit(1)
-                        .truncationMode(.tail)
-                }
-                .padding(.horizontal, 12)
-                .frame(width: cardWidth, height: cardHeight)
-                .transition(.opacity)
+    private func commitTabTearOff(tab: BrowserTab, dropScreenPoint: CGPoint, windowSize: CGSize) {
+        tearOffTask?.cancel()
+        tearOffTask = Task { @MainActor in
+            var detached = false
+            animateControls {
+                detached = session.detach(tab)
             }
+            guard detached else { return }
+            // Yield one runloop turn so the source window cleanly unmounts the tab's WebView
+            // before the new window attaches the live WebPage.
+            await Task.yield()
+            let placement = DetachedWindowPlacement(screenPoint: dropScreenPoint, size: windowSize)
+            let token = DetachedTabHandoff.shared.stage(tab: tab, placement: placement)
+            openWindow(id: "detached-browser", value: token)
         }
-        .frame(width: cardWidth, height: cardHeight)
-        .background {
-            if reduceTransparency || contrast == .increased {
-                RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
-                    .fill(Color(nsColor: .controlBackgroundColor))
-                    .overlay {
-                        RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
-                            .strokeBorder((siteTint ?? .primary).opacity(0.45), lineWidth: 1)
-                    }
-            } else {
-                RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
-                    .fill((siteTint ?? Color.accentColor).opacity(colorScheme == .dark ? 0.16 : 0.12))
-                    .glassEffect(.regular, in: .rect(cornerRadius: cornerRadius))
-                    .overlay {
-                        RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
-                            .strokeBorder(
-                                LinearGradient(
-                                    colors: [
-                                        (siteTint ?? .white).opacity(colorScheme == .dark ? 0.42 : 0.55),
-                                        .white.opacity(0.14)
-                                    ],
-                                    startPoint: .topLeading,
-                                    endPoint: .bottomTrailing
-                                ),
-                                lineWidth: 0.9
-                            )
-                    }
-            }
-        }
-        .clipShape(RoundedRectangle(cornerRadius: cornerRadius, style: .continuous))
-        .shadow(
-            color: (siteTint ?? .black).opacity(state.isDetached ? 0.24 : 0.18),
-            radius: state.isDetached ? 24 : 12,
-            y: state.isDetached ? 12 : 5
-        )
-        .scaleEffect(state.isCommitting ? 1.14 : (state.isDetached ? 1.0 : 1.04))
-        .opacity(state.isCommitting ? 0 : 1)
-        .position(state.currentLocation)
-        .animation(reduceMotion ? nil : .spring(duration: 0.34, bounce: 0.16), value: state.isDetached)
-        .animation(reduceMotion ? nil : .easeOut(duration: 0.20), value: state.isCommitting)
     }
 }
 
@@ -2231,22 +2073,37 @@ private struct DetachedWindowPositioner: NSViewRepresentable {
             originY = min(max(originY, visible.minY), visible.maxY - height)
             let targetFrame = NSRect(x: originX, y: originY, width: width, height: height)
 
-            if reduceMotion {
-                window.setFrame(targetFrame, display: true)
-                window.makeKeyAndOrderFront(nil)
-            } else {
+            let shouldReduceMotion = reduceMotion
+            let callback = onPositioned
+            if !shouldReduceMotion {
                 window.alphaValue = 0
-                window.setFrame(targetFrame, display: true)
-                window.makeKeyAndOrderFront(nil)
-                NSAnimationContext.runAnimationGroup { ctx in
-                    ctx.duration = 0.22
-                    ctx.timingFunction = CAMediaTimingFunction(name: .easeOut)
-                    window.animator().alphaValue = 1
-                }
             }
 
-            let callback = onPositioned
-            DispatchQueue.main.async {
+            // Defer to the next main-queue turn so SwiftUI finishes its initial
+            // window sizing/cascade pass before we position and expand the window.
+            DispatchQueue.main.async { [weak window] in
+                guard let window else { return }
+                if shouldReduceMotion {
+                    window.setFrame(targetFrame, display: true)
+                    window.makeKeyAndOrderFront(nil)
+                    NSApp.activate(ignoringOtherApps: true)
+                } else {
+                    let startWidth = min(width, max(window.minSize.width, 660))
+                    let startHeight = min(height, max(window.minSize.height, 420))
+                    let startX = min(max(placement.screenPoint.x - startWidth / 2, visible.minX), visible.maxX - startWidth)
+                    let startY = min(max(placement.screenPoint.y - startHeight / 2, visible.minY), visible.maxY - startHeight)
+                    let startFrame = NSRect(x: startX, y: startY, width: startWidth, height: startHeight)
+
+                    window.setFrame(startFrame, display: false)
+                    window.makeKeyAndOrderFront(nil)
+                    NSApp.activate(ignoringOtherApps: true)
+                    NSAnimationContext.runAnimationGroup { ctx in
+                        ctx.duration = 0.26
+                        ctx.timingFunction = CAMediaTimingFunction(name: .easeOut)
+                        window.animator().setFrame(targetFrame, display: true)
+                        window.animator().alphaValue = 1
+                    }
+                }
                 callback?()
             }
         }
