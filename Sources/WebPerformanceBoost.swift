@@ -145,7 +145,87 @@ enum WebPerformanceBoost {
         [
           {
             "trigger": {
-              "url-filter": "^https?://([^/]+\\\\.)?(doubleclick\\\\.net|googlesyndication\\\\.com|googleadservices\\\\.com|adnxs\\\\.com|criteo\\\\.com|taboola\\\\.com|outbrain\\\\.com|hotjar\\\\.com|fullstory\\\\.com|clarity\\\\.ms|scorecardresearch\\\\.com)/",
+              "url-filter": "^https?://([a-z0-9-]+\\\\.)*doubleclick\\\\.net[/:]",
+              "resource-type": ["script", "raw"],
+              "load-type": ["third-party"]
+            },
+            "action": { "type": "block" }
+          },
+          {
+            "trigger": {
+              "url-filter": "^https?://([a-z0-9-]+\\\\.)*googlesyndication\\\\.com[/:]",
+              "resource-type": ["script", "raw"],
+              "load-type": ["third-party"]
+            },
+            "action": { "type": "block" }
+          },
+          {
+            "trigger": {
+              "url-filter": "^https?://([a-z0-9-]+\\\\.)*googleadservices\\\\.com[/:]",
+              "resource-type": ["script", "raw"],
+              "load-type": ["third-party"]
+            },
+            "action": { "type": "block" }
+          },
+          {
+            "trigger": {
+              "url-filter": "^https?://([a-z0-9-]+\\\\.)*adnxs\\\\.com[/:]",
+              "resource-type": ["script", "raw"],
+              "load-type": ["third-party"]
+            },
+            "action": { "type": "block" }
+          },
+          {
+            "trigger": {
+              "url-filter": "^https?://([a-z0-9-]+\\\\.)*criteo\\\\.com[/:]",
+              "resource-type": ["script", "raw"],
+              "load-type": ["third-party"]
+            },
+            "action": { "type": "block" }
+          },
+          {
+            "trigger": {
+              "url-filter": "^https?://([a-z0-9-]+\\\\.)*taboola\\\\.com[/:]",
+              "resource-type": ["script", "raw"],
+              "load-type": ["third-party"]
+            },
+            "action": { "type": "block" }
+          },
+          {
+            "trigger": {
+              "url-filter": "^https?://([a-z0-9-]+\\\\.)*outbrain\\\\.com[/:]",
+              "resource-type": ["script", "raw"],
+              "load-type": ["third-party"]
+            },
+            "action": { "type": "block" }
+          },
+          {
+            "trigger": {
+              "url-filter": "^https?://([a-z0-9-]+\\\\.)*hotjar\\\\.com[/:]",
+              "resource-type": ["script", "raw"],
+              "load-type": ["third-party"]
+            },
+            "action": { "type": "block" }
+          },
+          {
+            "trigger": {
+              "url-filter": "^https?://([a-z0-9-]+\\\\.)*fullstory\\\\.com[/:]",
+              "resource-type": ["script", "raw"],
+              "load-type": ["third-party"]
+            },
+            "action": { "type": "block" }
+          },
+          {
+            "trigger": {
+              "url-filter": "^https?://([a-z0-9-]+\\\\.)*clarity\\\\.ms[/:]",
+              "resource-type": ["script", "raw"],
+              "load-type": ["third-party"]
+            },
+            "action": { "type": "block" }
+          },
+          {
+            "trigger": {
+              "url-filter": "^https?://([a-z0-9-]+\\\\.)*scorecardresearch\\\\.com[/:]",
               "resource-type": ["script", "raw"],
               "load-type": ["third-party"]
             },
@@ -158,7 +238,87 @@ enum WebPerformanceBoost {
         [
           {
             "trigger": {
-              "url-filter": "^https?://([^/]+\\\\.)?(quantcast\\\\.com|consensu\\\\.org|cookielaw\\\\.org|onetrust\\\\.com|cookiebot\\\\.com|privacy-mgmt\\\\.com|privacy-center\\\\.org|trustarc\\\\.com|usercentrics\\\\.eu|osano\\\\.com|fundingchoicesmessages\\\\.google\\\\.com)/",
+              "url-filter": "^https?://([a-z0-9-]+\\\\.)*quantcast\\\\.com[/:]",
+              "resource-type": ["script", "document", "raw"],
+              "load-type": ["third-party"]
+            },
+            "action": { "type": "block" }
+          },
+          {
+            "trigger": {
+              "url-filter": "^https?://([a-z0-9-]+\\\\.)*consensu\\\\.org[/:]",
+              "resource-type": ["script", "document", "raw"],
+              "load-type": ["third-party"]
+            },
+            "action": { "type": "block" }
+          },
+          {
+            "trigger": {
+              "url-filter": "^https?://([a-z0-9-]+\\\\.)*cookielaw\\\\.org[/:]",
+              "resource-type": ["script", "document", "raw"],
+              "load-type": ["third-party"]
+            },
+            "action": { "type": "block" }
+          },
+          {
+            "trigger": {
+              "url-filter": "^https?://([a-z0-9-]+\\\\.)*onetrust\\\\.com[/:]",
+              "resource-type": ["script", "document", "raw"],
+              "load-type": ["third-party"]
+            },
+            "action": { "type": "block" }
+          },
+          {
+            "trigger": {
+              "url-filter": "^https?://([a-z0-9-]+\\\\.)*cookiebot\\\\.com[/:]",
+              "resource-type": ["script", "document", "raw"],
+              "load-type": ["third-party"]
+            },
+            "action": { "type": "block" }
+          },
+          {
+            "trigger": {
+              "url-filter": "^https?://([a-z0-9-]+\\\\.)*privacy-mgmt\\\\.com[/:]",
+              "resource-type": ["script", "document", "raw"],
+              "load-type": ["third-party"]
+            },
+            "action": { "type": "block" }
+          },
+          {
+            "trigger": {
+              "url-filter": "^https?://([a-z0-9-]+\\\\.)*privacy-center\\\\.org[/:]",
+              "resource-type": ["script", "document", "raw"],
+              "load-type": ["third-party"]
+            },
+            "action": { "type": "block" }
+          },
+          {
+            "trigger": {
+              "url-filter": "^https?://([a-z0-9-]+\\\\.)*trustarc\\\\.com[/:]",
+              "resource-type": ["script", "document", "raw"],
+              "load-type": ["third-party"]
+            },
+            "action": { "type": "block" }
+          },
+          {
+            "trigger": {
+              "url-filter": "^https?://([a-z0-9-]+\\\\.)*usercentrics\\\\.eu[/:]",
+              "resource-type": ["script", "document", "raw"],
+              "load-type": ["third-party"]
+            },
+            "action": { "type": "block" }
+          },
+          {
+            "trigger": {
+              "url-filter": "^https?://([a-z0-9-]+\\\\.)*osano\\\\.com[/:]",
+              "resource-type": ["script", "document", "raw"],
+              "load-type": ["third-party"]
+            },
+            "action": { "type": "block" }
+          },
+          {
+            "trigger": {
+              "url-filter": "^https?://([a-z0-9-]+\\\\.)*fundingchoicesmessages\\\\.google\\\\.com[/:]",
               "resource-type": ["script", "document", "raw"],
               "load-type": ["third-party"]
             },
@@ -271,21 +431,21 @@ enum WebPerformanceBoost {
             const findDismissButton = root => {
                 if (!(root instanceof Element)) return null;
                 const explicit = root.querySelector(
-                    'button[aria-label*="close" i], button[aria-label*="dismiss" i], button[title*="close" i], button[title*="dismiss" i], button.js-notice-dismiss, [data-dismiss], [data-action*="dismiss" i], [data-testid*="close" i], [data-testid*="dismiss" i], [class*="close-btn" i], [class*="close-button" i], [class*="dismiss" i]'
+                    'button[aria-label*="close" i], button[aria-label*="dismiss" i], button[title*="close" i], button[title*="dismiss" i], button.js-notice-dismiss, button[data-dismiss], button[data-action*="dismiss" i], button[data-testid*="close" i], button[data-testid*="dismiss" i], button[class*="close-btn" i], button[class*="close-button" i], button[class*="dismiss" i]'
                 );
-                if (explicit instanceof HTMLElement) return explicit;
+                if (explicit instanceof HTMLElement && !explicit.closest('a[href]')) return explicit;
                 const buttons = root.querySelectorAll('button, [role="button"]');
                 for (let i = 0; i < buttons.length; i++) {
                     const btn = buttons[i];
+                    // Never click navigation links (e.g. Google's top-right account avatar <a role="button" href="...">).
+                    if (btn.tagName === 'A' || btn.hasAttribute('href') || btn.closest('a[href]')) continue;
                     const txt = (btn.textContent || '').trim();
-                    if (txt === '×' || txt === '✕' || txt === '✖' || txt === 'X') {
+                    if (txt === '×' || txt === '✕' || txt === '✖') {
                         return btn;
                     }
-                    const svg = btn.querySelector('svg');
-                    if (svg && txt === '' && btn.getBoundingClientRect().width <= 44) {
-                        const rect = btn.getBoundingClientRect();
-                        const parentRect = root.getBoundingClientRect();
-                        if (rect.right >= parentRect.right - 48) return btn;
+                    const label = ((btn.getAttribute('aria-label') || '') + ' ' + (btn.getAttribute('title') || '')).toLowerCase();
+                    if (/(close|dismiss)/.test(label) && btn.getBoundingClientRect().width <= 48) {
+                        return btn;
                     }
                 }
                 return null;
@@ -313,8 +473,9 @@ enum WebPerformanceBoost {
             const looksLikeTopDismissibleBanner = el => {
                 if (!(el instanceof Element)) return false;
                 const tag = el.tagName;
-                if (tag === 'NAV' || tag === 'MAIN' || tag === 'ARTICLE' || tag === 'FORM') return false;
-                if (el.querySelector('input[type="password"], input[type="search"], nav')) return false;
+                if (tag === 'NAV' || tag === 'HEADER' || tag === 'MAIN' || tag === 'ARTICLE' || tag === 'FORM') return false;
+                if (el.closest('header, nav, #gb') || el.id === 'gb' || el.getAttribute('role') === 'banner') return false;
+                if (el.querySelector('input[type="password"], input[type="search"], textarea, [role="combobox"], nav, header')) return false;
                 const style = getComputedStyle(el);
                 if (style.display === 'none' || style.visibility === 'hidden') return false;
                 const rect = el.getBoundingClientRect();

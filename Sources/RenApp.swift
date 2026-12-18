@@ -89,6 +89,13 @@ struct RenApp: App {
                     .disabled(actions?.bookmarkPage == nil)
             }
         }
+        WindowGroup("Ren", id: "detached-browser", for: UUID.self) { $token in
+            BrowserView(library: library, detachedToken: token)
+                .preferredColorScheme(library.appearance.colorScheme)
+                .onAppear { NSApp?.appearance = library.appearance.nsAppearance }
+        }
+        .windowStyle(.hiddenTitleBar)
+        .defaultSize(width: 1100, height: 760)
         Settings {
             BrowserSettingsView(library: library)
                 .preferredColorScheme(library.appearance.colorScheme)

@@ -319,6 +319,7 @@ final class BrowserTab: Identifiable {
         }
         if turboModeEnabled {
             pageScripts.addUserScript(TurboMode.userScript)
+            pageScripts.addUserScript(TurboMode.youTubePreloadScript)
         }
         if popupBlockingEnabled {
             pageScripts.addUserScript(WebPerformanceBoost.popupDismissScript)
@@ -460,8 +461,11 @@ final class BrowserTab: Identifiable {
         thumbnailUpdate = nil
     }
 
+    /// Called when scrolling settles. Waits for a full second of quiet: flick-and-pause scrolling
+    /// otherwise starts a WebKit snapshot just as the next flick begins, and an export already
+    /// inside WebKit can't be cancelled. A new scroll cancels the wait.
     func resumeThumbnail() {
-        if previewPending { captureThumbnail(delayMilliseconds: 100) }
+        if previewPending { captureThumbnail(delayMilliseconds: 1000) }
     }
 
     func captureThumbnail(delayMilliseconds: Int = 0) {
@@ -642,6 +646,47 @@ final class BrowserTab: Identifiable {
 }
 
 #if os(macOS)
+struct DetachedWindowPlacement: Sendable {
+    let screenPoint: CGPoint
+    let size: CGSize
+}
+
+@MainActor
+final class DetachedTabHandoff {
+    static let shared = DetachedTabHandoff()
+
+    private struct Entry {
+        let tab: BrowserTab
+        let placement: DetachedWindowPlacement?
+        var session: BrowserSession?
+    }
+
+    private var entries: [UUID: Entry] = [:]
+
+    private init() {}
+
+    func stage(tab: BrowserTab, placement: DetachedWindowPlacement?) -> UUID {
+        let token = UUID()
+        entries[token] = Entry(tab: tab, placement: placement, session: nil)
+        return token
+    }
+
+    func resolve(token: UUID, library: BrowserLibrary) -> (session: BrowserSession, placement: DetachedWindowPlacement?)? {
+        guard var entry = entries[token] else { return nil }
+        if let existing = entry.session {
+            return (existing, entry.placement)
+        }
+        let session = BrowserSession(library: library, initialTab: entry.tab)
+        entry.session = session
+        entries[token] = entry
+        return (session, entry.placement)
+    }
+
+    func finish(token: UUID) {
+        entries.removeValue(forKey: token)
+    }
+}
+
 struct SplitViewPair {
     let left: BrowserTab
     let right: BrowserTab
@@ -778,7 +823,7 @@ final class BrowserSession {
         return cachedHomepage.image
     }
 
-    init(library: BrowserLibrary) {
+    init(library: BrowserLibrary, initialTab: BrowserTab? = nil) {
         self.library = library
         ShieldEngine.shared.startIfNeeded()
         TurboPower.shared.turboEnabled = library.turboModeEnabled
@@ -788,7 +833,7 @@ final class BrowserSession {
         if library.popupBlockingEnabled {
             WebPerformanceBoost.prewarmPopupRuleList()
         }
-        let first = BrowserTab(
+        let first = initialTab ?? BrowserTab(
             crispType: library.crispType,
             scrollBoostEnabled: library.scrollBoostEnabled,
             turboModeEnabled: library.turboModeEnabled,
@@ -798,6 +843,9 @@ final class BrowserSession {
             shadowShieldEnabled: library.shadowShieldEnabled,
             globalPrivacyControlEnabled: library.globalPrivacyControlEnabled
         )
+        if initialTab != nil {
+            openedInitialPage = true
+        }
         active = first
         tabs = [first]
         wireTab(first)
@@ -1054,6 +1102,30 @@ final class BrowserSession {
         }
         tabs.remove(at: index)
     }
+
+    #if os(macOS)
+    /// Detaches a live tab from this window's session without closing its WebPage,
+    /// so it can be handed off seamlessly into a new browser window.
+    @discardableResult
+    func detach(_ tab: BrowserTab) -> Bool {
+        guard tabs.count > 1, let index = tabs.firstIndex(where: { $0 === tab }) else { return false }
+        previewOrder.removeAll { $0 == tab.id }
+        if let groupIndex = splitGroups.firstIndex(where: { $0.contains(tab) }) {
+            let pair = splitGroups.remove(at: groupIndex)
+            let remaining = pair.left === tab ? pair.right : pair.left
+            tabs.remove(at: index)
+            if active === tab {
+                active = remaining
+            }
+            return true
+        }
+        if active === tab {
+            active = tabs[index > 0 ? index - 1 : 1]
+        }
+        tabs.remove(at: index)
+        return true
+    }
+    #endif
 
     static func destination(for input: String) -> URL? {
         let text = input.trimmingCharacters(in: .whitespacesAndNewlines)

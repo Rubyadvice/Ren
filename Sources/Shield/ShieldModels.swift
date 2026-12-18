@@ -66,7 +66,7 @@ struct CompiledFilterSnapshot: Codable, Sendable {
     let trackerDomains: [String]
     let adDomains: [String]
 
-    static let currentVersion = 2
+    static let currentVersion = 4
 }
 
 struct BlockedEvent: Identifiable, Equatable, Sendable {

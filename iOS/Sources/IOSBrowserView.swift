@@ -177,7 +177,7 @@ struct IOSBrowserView: View {
         let easedSwipeLift = swipeLift * swipeLift * (3 - 2 * swipeLift)
         let firstWarmIndex = max(0, activeTabIndex - 1)
         let lastWarmIndex = min(session.tabs.count, activeTabIndex + 2)
-        let warmTabs = session.tabs[firstWarmIndex..<lastWarmIndex]
+        let warmTabIDs = Set(session.tabs[firstWarmIndex..<lastWarmIndex].map(\.id))
 
         let holdingStartPage: Bool = {
             if case .startPage = tab.transition.cover { return true }
@@ -197,11 +197,12 @@ struct IOSBrowserView: View {
         let base = ZStack {
             persistentStartPageBackground(isActive: skyIsVisible)
             liftedBackdrop
-            ForEach(warmTabs) { warmTab in
+            ForEach(session.tabs) { warmTab in
                 let isActive = warmTab === tab
+                let isWarm = warmTabIDs.contains(warmTab.id)
                 let side: CGFloat = session.tabs[firstWarmIndex] === warmTab ? -1 : 1
-                let horizontalOffset = isActive ? tabSwipeOffset : tabSwipeOffset + side * (swipeWidth + 18)
-                let showingNeighbor = !isActive && side * tabSwipeOffset < 0
+                let horizontalOffset = isActive ? tabSwipeOffset : (isWarm ? tabSwipeOffset + side * (swipeWidth + 18) : 0)
+                let showingNeighbor = !isActive && isWarm && side * tabSwipeOffset < 0
                 let cornerRadius = isActive
                     ? (isLiftingPage ? min(38, liftProgress * 44) : 24 * easedSwipeLift)
                     : 24 * (1 - swipeProgress)
@@ -210,22 +211,22 @@ struct IOSBrowserView: View {
                     : 0.92 + 0.08 * swipeProgress)
                 pageContent(for: warmTab, showStartPageContent: isActive || showingNeighbor)
                     .background {
-                        if !isActive && warmTab.isOnStartPage {
+                        if !isActive && isWarm && warmTab.isOnStartPage {
                             Color(uiColor: .systemBackground).ignoresSafeArea()
                         }
                     }
-                    .mask { RoundedRectangle(cornerRadius: cornerRadius).ignoresSafeArea() }
+                    .mask { RoundedRectangle(cornerRadius: isWarm ? cornerRadius : 0).ignoresSafeArea() }
                     .shadow(color: .black.opacity(isActive
-                        ? (isLiftingPage ? 0.28 * liftProgress : 0.20 * easedSwipeLift) : 0.18),
+                        ? (isLiftingPage ? 0.28 * liftProgress : 0.20 * easedSwipeLift) : (isWarm ? 0.18 : 0)),
                             radius: isLiftingPage && isActive ? 26 : 16,
                             y: isLiftingPage && isActive ? 12 : 4)
-                    .scaleEffect(scale)
+                    .scaleEffect(isWarm ? scale : 1)
                     .offset(x: horizontalOffset, y: isActive
                         ? (isDismissingTabFlyOff ? -(viewportSize.height + 180) : pageLiftOffset * 0.84) : 0)
-                    .opacity(isActive && isDismissingTabFlyOff ? 0 : 1)
+                    .opacity(!isWarm ? 0 : (isActive && isDismissingTabFlyOff ? 0 : 1))
                     .allowsHitTesting(isActive && !isTabSwiping)
                     .accessibilityHidden(!isActive)
-                    .zIndex(isActive ? 2 : 1)
+                    .zIndex(isActive ? 2 : (isWarm ? 1 : 0))
                     .transition(.identity)
             }
             if showingAddressSearch && !tab.isOnStartPage {
@@ -478,7 +479,11 @@ struct IOSBrowserView: View {
                     WebViewTuning(
                         zoomPercent: tab.zoomPercent,
                         isStartPage: tab.isOnStartPage,
-                        highRefreshRate: session.library.highRefreshRateEnabled,
+                        highRefreshRate: HighRefreshRate.pageRenderingUnlocked(
+                            setting: session.library.highRefreshRateEnabled,
+                            turboMode: session.library.turboModeEnabled,
+                            url: tab.page.url
+                        ),
                         includeTopSafeArea: !isActive || !isFullscreenMode,
                         extraTopObscuredInset: (isActive && effectiveDockAtTop && !toolbarIsHidden && tab.page.fullscreenState == .notInFullscreen) ? 62 : 0,
                         includeBottomSafeArea: !isActive || !isFullscreenMode,
@@ -797,12 +802,18 @@ struct IOSBrowserView: View {
         address = tab.address
     }
 
+    private func siteBrandTint(for tab: BrowserTab) -> Color? {
+        guard session.library.siteToolbarTintEnabled, !tab.isOnStartPage else { return nil }
+        return SiteBrandTintStore.shared.tintColor(for: tab.page.url, pageThemeColor: tab.page.themeColor)
+    }
+
     private func expandedControls(for tab: BrowserTab) -> some View {
         let isInsecure = !tab.address.isEmpty && !tab.page.hasOnlySecureContent
             && (tab.page.url?.scheme?.lowercased() == "http" || !tab.page.isLoading)
         let showSearchInput = isAddressInputActive || tab.isOnStartPage
+        let siteTint = showSearchInput ? nil : siteBrandTint(for: tab)
         let iconSymbol = (showSearchInput || tab.address.isEmpty) ? "magnifyingglass" : (isInsecure ? "exclamationmark.triangle" : "lock")
-        let iconColor: Color = (!showSearchInput && isInsecure) ? .orange : .secondary
+        let iconColor: Color = (!showSearchInput && isInsecure) ? .orange : (siteTint?.opacity(0.88) ?? .secondary)
 
         return HStack(spacing: 4) {
             if !isAddressInputActive && !tab.isOnStartPage {
@@ -882,7 +893,20 @@ struct IOSBrowserView: View {
             }
             .padding(.horizontal, 10)
             .frame(height: 36)
-            .background(.primary.opacity(0.07), in: Capsule())
+            .background {
+                if let siteTint {
+                    SiteLiquidGlassPillBackground(
+                        tint: siteTint,
+                        colorScheme: colorScheme,
+                        reduceTransparency: reduceTransparency,
+                        contrast: contrast
+                    )
+                } else {
+                    Capsule().fill(.primary.opacity(0.07))
+                }
+            }
+            .animation(reduceMotion ? nil : .easeInOut(duration: 0.30), value: tab.address)
+            .animation(reduceMotion ? nil : .easeInOut(duration: 0.25), value: session.library.siteToolbarTintEnabled)
             .overlay(alignment: .bottom) {
                 AddressLoadingGlow(waiting: tab.transition.awaitingPresentation)
                     .padding(.horizontal, 12)
@@ -954,6 +978,7 @@ struct IOSBrowserView: View {
                         HStack(spacing: 4) {
                             ForEach(session.tabs) { slotTab in
                                 let isActive = slotTab === session.active
+                                let slotTint = isActive ? siteBrandTint(for: slotTab) : nil
                                 Button {
                                     if isActive {
                                         animateControls { toolbarExpanded = true }
@@ -965,7 +990,7 @@ struct IOSBrowserView: View {
                                         if isActive {
                                             Image(systemName: slotTab.isOnStartPage ? "magnifyingglass" : "globe")
                                                 .font(.system(size: 10, weight: .semibold))
-                                                .foregroundStyle(.secondary)
+                                                .foregroundStyle(slotTint?.opacity(0.92) ?? .secondary)
                                         }
                                         Text(compactTabTitle(for: slotTab))
                                             .font(.system(size: 12, weight: isActive ? .semibold : .medium))
@@ -976,14 +1001,23 @@ struct IOSBrowserView: View {
                                     .padding(.horizontal, 9)
                                     .frame(minWidth: 48, maxWidth: 108, minHeight: 28)
                                     .background {
-                                        Capsule().fill(
-                                            isActive
-                                                ? Color.blue.opacity(contrast == .increased ? 0.26 : 0.18)
-                                                : Color.primary.opacity(contrast == .increased ? 0.12 : 0.06)
-                                        )
+                                        if let slotTint {
+                                            SiteLiquidGlassPillBackground(
+                                                tint: slotTint,
+                                                colorScheme: colorScheme,
+                                                reduceTransparency: reduceTransparency,
+                                                contrast: contrast
+                                            )
+                                        } else {
+                                            Capsule().fill(
+                                                isActive
+                                                    ? Color.blue.opacity(contrast == .increased ? 0.26 : 0.18)
+                                                    : Color.primary.opacity(contrast == .increased ? 0.12 : 0.06)
+                                            )
+                                        }
                                     }
                                     .overlay {
-                                        if contrast == .increased {
+                                        if contrast == .increased && slotTint == nil {
                                             Capsule().strokeBorder(.primary.opacity(isActive ? 0.55 : 0.30), lineWidth: 1)
                                         }
                                     }
@@ -1014,21 +1048,37 @@ struct IOSBrowserView: View {
                     }
                 }
             } else {
+                let siteTint = siteBrandTint(for: tab)
                 Button {
                     animateControls { toolbarExpanded = true }
                 } label: {
                     HStack(spacing: 6) {
                         Image(systemName: tab.isOnStartPage ? "magnifyingglass" : "globe")
                             .font(.system(size: 11, weight: .semibold))
-                            .foregroundStyle(.secondary)
+                            .foregroundStyle(siteTint?.opacity(0.92) ?? .secondary)
                         Text(tab.siteName ?? "Search")
                             .font(.system(size: 13, weight: .semibold))
                             .lineLimit(1)
                             .truncationMode(.tail)
                     }
-                    .frame(maxWidth: .infinity, minHeight: 34)
-                    .contentShape(.rect)
+                    .padding(.horizontal, siteTint != nil ? 12 : 0)
+                    .frame(maxWidth: .infinity, minHeight: 30)
+                    .background {
+                        if let siteTint {
+                            SiteLiquidGlassPillBackground(
+                                tint: siteTint,
+                                colorScheme: colorScheme,
+                                reduceTransparency: reduceTransparency,
+                                contrast: contrast
+                            )
+                        }
+                    }
+                    .padding(.horizontal, siteTint != nil ? 2 : 0)
+                    .frame(minHeight: 34)
+                    .contentShape(Capsule())
                 }
+                .animation(reduceMotion ? nil : .easeInOut(duration: 0.30), value: tab.address)
+                .animation(reduceMotion ? nil : .easeInOut(duration: 0.25), value: session.library.siteToolbarTintEnabled)
                 .buttonStyle(.plain)
                 .accessibilityLabel("Expand toolbar, \(tab.displayTitle)")
                 .accessibilityValue(tab.transition.awaitingPresentation ? "Loading" : "")

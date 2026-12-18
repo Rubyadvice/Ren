@@ -35,16 +35,16 @@ app="$staging/Ren.app"
 contents="$app/Contents"
 mkdir -p "$contents/MacOS" "$contents/Resources" "$staging/Sources"
 find "$project/Sources" -name '*.swift' -exec cp -X {} "$staging/Sources/" \;
-cp -X "$project"/Renbird/Sources/RenBird/*.swift "$staging/Sources/"
+cp -X "$project"/RenBird/Sources/RenBird/*.swift "$staging/Sources/"
 cat > "$staging/Sources/_RenBirdBundleShim.swift" <<'EOF'
 import Foundation
 extension Bundle { static var module: Bundle { .main } }
 EOF
 cp -X "$project/Resources/Info.plist" "$contents/Info.plist"
 cp -X "$project/Resources/Start.html" "$project/Resources/AppIcon.icns" "$contents/Resources/"
-cp -X "$project/Renbird/Sources/RenBird/Resources/RenBird.usdz" \
-      "$project/Renbird/Sources/RenBird/Resources/Chirp.wav" \
-      "$project/Renbird/Sources/RenBird/Resources/macosx.metallib" "$contents/Resources/"
+cp -X "$project/RenBird/Sources/RenBird/Resources/RenBird.usdz" \
+      "$project/RenBird/Sources/RenBird/Resources/Chirp.wav" \
+      "$project/RenBird/Sources/RenBird/Resources/macosx.metallib" "$contents/Resources/"
 
 xcrun swiftc \
     -swift-version 6 -O -target "$(uname -m)-apple-macos26.0" \

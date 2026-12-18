@@ -66,6 +66,7 @@ struct IOSSettingsView: View {
             .pickerStyle(.segmented)
             Toggle("Weather Sky start page background", isOn: $library.weatherSkyBackgroundEnabled)
             Toggle("Category-colored bookmark icons", isOn: $library.categoryBookmarkIconsEnabled)
+            Toggle("Site-colored toolbar tint", isOn: $library.siteToolbarTintEnabled)
             Picker("Site Bottom Toolbars", selection: $library.siteBottomBarBehavior) {
                 ForEach(SiteBottomBarBehavior.allCases, id: \.self) { mode in
                     Text(mode.label).tag(mode)

@@ -46,6 +46,8 @@ targets:
         group: Shared
       - path: ../Sources/BookmarkCategoryStyle.swift
         group: Shared
+      - path: ../Sources/SiteBrandTint.swift
+        group: Shared
       - path: ../Sources/BookmarksManagerView.swift
         group: Shared
       - path: ../Sources/BrowserDownloader.swift

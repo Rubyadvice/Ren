@@ -180,7 +180,7 @@ enum AdblockRuleCompiler {
         for host in safeMediaHosts {
             finalRules.append([
                 "trigger": [
-                    "url-filter": "^https?://([a-z0-9-]+\\.)*\(escapeRegex(host))([/:?&#]|$)"
+                    "url-filter": "^https?://([a-z0-9-]+\\.)*\(escapeRegex(host))[/:]"
                 ],
                 "action": ["type": "ignore-previous-rules"]
             ])
@@ -191,7 +191,7 @@ enum AdblockRuleCompiler {
             let allowRule: [String: Any] = [
                 "trigger": [
                     "url-filter": ".*",
-                    "if-top-url": normalizedPaused.map { "^https?://([^/]+\\.)?\(escapeRegex($0))(/|$)" }
+                    "if-top-url": normalizedPaused.map { "^https?://([a-z0-9-]+\\.)*\(escapeRegex($0))[/:]" }
                 ],
                 "action": ["type": "ignore-previous-rules"]
             ]
@@ -348,6 +348,19 @@ enum AdblockRuleCompiler {
             suffix = "$"
         }
 
+        // WebKit's url-filter parser rejects alternation (`a|b`), and one rejected rule fails the
+        // whole list, so the ABP separator `^` ("separator character or end of URL") becomes a
+        // character class mid-pattern and an optional group anchored at the end when trailing.
+        // A trailing `^` right after a bare `||host` is always followed by `/` or `:port` in a
+        // canonical URL, which keeps the common case a simple class.
+        let separator = "[^a-zA-Z0-9_.%-]"
+        if working.hasSuffix("^") {
+            working.removeLast()
+            let bareHost = prefix.hasPrefix("^https?://") && !working.isEmpty &&
+                working.allSatisfy { $0.isASCII && ($0.isLetter || $0.isNumber || $0 == "." || $0 == "-") }
+            suffix = bareHost ? "[/:]" : "(\(separator).*)?$"
+        }
+
         guard !working.isEmpty else { return nil }
 
         var escaped = ""
@@ -357,8 +370,8 @@ enum AdblockRuleCompiler {
             case "*":
                 escaped.append(".*")
             case "^":
-                escaped.append("([/:?&#]|$)")
-            case ".", "+", "?", "(", ")", "[", "]", "{", "}", "$", "\\":
+                escaped.append(separator)
+            case ".", "+", "?", "(", ")", "[", "]", "{", "}", "$", "|", "\\":
                 escaped.append("\\")
                 escaped.append(ch)
             default:

@@ -120,6 +120,9 @@ final class BrowserLibrary {
     var categoryBookmarkIconsEnabled: Bool {
         didSet { defaults.set(categoryBookmarkIconsEnabled, forKey: "categoryBookmarkIconsEnabled") }
     }
+    var siteToolbarTintEnabled: Bool {
+        didSet { defaults.set(siteToolbarTintEnabled, forKey: "siteToolbarTintEnabled") }
+    }
     var siteBottomBarBehavior: SiteBottomBarBehavior {
         didSet { defaults.set(siteBottomBarBehavior.rawValue, forKey: "siteBottomBarBehavior") }
     }
@@ -176,6 +179,7 @@ final class BrowserLibrary {
         appearance = initialAppearance
         weatherSkyBackgroundEnabled = defaults.object(forKey: "weatherSkyBackgroundEnabled") as? Bool ?? false
         categoryBookmarkIconsEnabled = defaults.object(forKey: "categoryBookmarkIconsEnabled") as? Bool ?? false
+        siteToolbarTintEnabled = defaults.object(forKey: "siteToolbarTintEnabled") as? Bool ?? true
         siteBottomBarBehavior = defaults.string(forKey: "siteBottomBarBehavior")
             .flatMap(SiteBottomBarBehavior.init(rawValue:)) ?? .floatAbove
         adaptiveDarkModeEnabled = defaults.object(forKey: "adaptiveDarkModeEnabled") as? Bool ?? true

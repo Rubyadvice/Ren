@@ -257,7 +257,16 @@ struct WebViewTuning: UIViewRepresentable {
 enum HighRefreshRate {
     static let featureKey = "PreferPageRenderingUpdatesNear60FPSEnabled"
 
-    static let footnote = "120 Hz page rendering lets pages animate at the display's full refresh rate on ProMotion screens. It uses a private WebKit setting and may use more battery."
+    static let footnote = "120 Hz page rendering lets pages animate at the display's full refresh rate on ProMotion screens. Scrolling always runs at the full rate. While Turbo Mode is on, feed sites such as YouTube, X and Reddit keep page rendering near 60 fps so scrolling stays evenly paced. It uses a private WebKit setting and may use more battery."
+
+    /// Whether a page gets 120 Hz rendering updates. Heavy feed pages can't finish a rendering
+    /// update every 8.3 ms. On macOS the scrolling thread waits briefly for a pending update, so
+    /// missed deadlines make scroll steps uneven and moving edges strobe. With Turbo Mode on,
+    /// feed sites therefore keep WebKit's near-60-fps page rendering; scrolling itself still runs
+    /// at the display's refresh rate.
+    static func pageRenderingUnlocked(setting: Bool, turboMode: Bool, url: URL?) -> Bool {
+        setting && !(turboMode && TurboMode.isFeedHost(url?.host()))
+    }
 
     private static let feature: NSObject? = {
         let listSelector = NSSelectorFromString("_features")

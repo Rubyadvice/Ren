@@ -25,7 +25,7 @@ enum ScrollProbe {
     (() => {
       if (window.__renScrollProbe) return;
       window.__renScrollProbe = true;
-      let active = false, idleTimer = 0, start = 0, last = 0, intervals = [], loafMs = 0, loafCount = 0;
+      let active = false, idleTimer = 0, start = 0, last = 0, intervals = [], steps = [], lastY = 0, samples = 0, blankSamples = 0, loafMs = 0, loafCount = 0;
       try {
         new PerformanceObserver(list => {
           if (!active) return;
@@ -41,8 +41,21 @@ enum ScrollProbe {
       }
       const tick = now => {
         if (!active) return;
-        if (last) intervals.push(now - last);
+        const y = window.scrollY;
+        if (last) { intervals.push(now - last); steps.push(y - lastY); }
         last = now;
+        lastY = y;
+        // Every 4th frame: is any sizeable image in view still without its picture?
+        if (intervals.length % 4 === 0) {
+          samples++;
+          const images = document.images;
+          for (let i = 0; i < images.length; i++) {
+            const img = images[i];
+            const r = img.getBoundingClientRect();
+            if (r.bottom <= 0 || r.top >= innerHeight || r.width < 80 || r.height < 45) continue;
+            if (!img.getAttribute('src') || !img.complete || img.naturalWidth === 0) { blankSamples++; break; }
+          }
+        }
         requestAnimationFrame(tick);
       };
       const finish = () => {
@@ -53,6 +66,21 @@ enum ScrollProbe {
         const frame = median < 11 ? 1000 / 120 : 1000 / 60;
         const dropped = intervals.reduce((n, dt) => n + Math.max(0, Math.round(dt / frame) - 1), 0);
         const pick = q => sorted[Math.min(sorted.length - 1, Math.floor(q * sorted.length))];
+        // Step jitter: how unevenly the page moves from frame to frame. Each frame's velocity is
+        // compared with a 5-frame moving average, so momentum's smooth slowdown is not counted.
+        // Only frames moving faster than 10% of the peak count. Uneven steps read as strobing edges.
+        const velocity = steps.map((dy, i) => dy / Math.max(1, intervals[i]));
+        const peak = velocity.reduce((m, v) => Math.max(m, Math.abs(v)), 0);
+        let residual = 0, energy = 0, moving = 0;
+        for (let i = 2; i < velocity.length - 2; i++) {
+          if (Math.abs(velocity[i]) < peak * 0.1) continue;
+          const smooth = (velocity[i - 2] + velocity[i - 1] + velocity[i] + velocity[i + 1] + velocity[i + 2]) / 5;
+          residual += (velocity[i] - smooth) ** 2;
+          energy += smooth ** 2;
+          moving++;
+        }
+        const jitter = moving && energy ? Math.round(Math.sqrt(residual / energy) * 1000) / 10 : 0;
+        const late = intervals.filter(dt => dt > median * 1.5).length;
         try {
           window.webkit.messageHandlers.renScrollProbe.postMessage({
             host: location.hostname,
@@ -63,6 +91,10 @@ enum ScrollProbe {
             over33: intervals.filter(dt => dt > 33.4).length,
             p95: Math.round(pick(0.95) * 10) / 10,
             worst: Math.round(sorted[sorted.length - 1] * 10) / 10,
+            jitterPct: jitter,
+            latePct: Math.round(late / intervals.length * 1000) / 10,
+            movingFrames: moving,
+            blankPct: samples ? Math.round(blankSamples / samples * 1000) / 10 : 0,
             longFrames: loafCount,
             longFrameMs: Math.round(loafMs)
           });
@@ -70,7 +102,7 @@ enum ScrollProbe {
       };
       addEventListener('scroll', () => {
         if (!active) {
-          active = true; start = performance.now(); last = 0; intervals = []; loafMs = 0; loafCount = 0;
+          active = true; start = performance.now(); last = 0; intervals = []; steps = []; lastY = window.scrollY; samples = 0; blankSamples = 0; loafMs = 0; loafCount = 0;
           requestAnimationFrame(tick);
         }
         clearTimeout(idleTimer);
@@ -91,6 +123,8 @@ final class ScrollProbeHandler: NSObject, WKScriptMessageHandler {
             \(host, privacy: .public) \(Int(value("durationMs")))ms \(Int(value("hz")))Hz \
             frames=\(Int(value("frames"))) dropped=\(Int(value("dropped"))) >33ms=\(Int(value("over33"))) \
             p95=\(value("p95"))ms worst=\(value("worst"))ms \
+            jitter=\(value("jitterPct"))% late=\(value("latePct"))% blank=\(value("blankPct"))% \
+            moving=\(Int(value("movingFrames"))) \
             longFrames=\(Int(value("longFrames"))) (\(Int(value("longFrameMs")))ms)
             """)
     }

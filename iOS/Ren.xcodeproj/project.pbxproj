@@ -42,6 +42,7 @@
 		CE04ED661D116221B25E7312 /* ShadowShield.swift in Sources */ = {isa = PBXBuildFile; fileRef = 99E5C12DB05EA2125A81917A /* ShadowShield.swift */; };
 		D443E0DD08F76A9A1536CE68 /* SkyCelestial.swift in Sources */ = {isa = PBXBuildFile; fileRef = B11A4B51E244383C9C21A54A /* SkyCelestial.swift */; };
 		D52D663B2EFCB285F2A1FD5D /* AdaptiveDarkMode.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5BD552B325265729E3EE7931 /* AdaptiveDarkMode.swift */; };
+		DA9EF88C0CA64C4E300092D4 /* SiteBrandTint.swift in Sources */ = {isa = PBXBuildFile; fileRef = 35A9BFE452669B248BAA9E7A /* SiteBrandTint.swift */; };
 		DDFC11A460EF7FE5D6443A65 /* FilterListUpdater.swift in Sources */ = {isa = PBXBuildFile; fileRef = 44E1C59941BF004AA3CA99D9 /* FilterListUpdater.swift */; };
 		DE8D44B57349B9907293A769 /* SkyRenderer.swift in Sources */ = {isa = PBXBuildFile; fileRef = 80BC3A6CB8BB722AE8B8BD47 /* SkyRenderer.swift */; };
 		E3845638598ED94E9FBAEA87 /* WebViewTuning.swift in Sources */ = {isa = PBXBuildFile; fileRef = 3670F134EF10A76A453EEA8E /* WebViewTuning.swift */; };
@@ -58,6 +59,7 @@
 		1F3424574B379937B029B40B /* IOSBrowserView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = IOSBrowserView.swift; sourceTree = "<group>"; };
 		2D3B927B35F9025B602CDC56 /* BookmarkCategoryStyle.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = BookmarkCategoryStyle.swift; path = ../Sources/BookmarkCategoryStyle.swift; sourceTree = "<group>"; };
 		3068081E0DC2FBB66850AA1E /* Assets.xcassets */ = {isa = PBXFileReference; lastKnownFileType = folder.assetcatalog; path = Assets.xcassets; sourceTree = "<group>"; };
+		35A9BFE452669B248BAA9E7A /* SiteBrandTint.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = SiteBrandTint.swift; path = ../Sources/SiteBrandTint.swift; sourceTree = "<group>"; };
 		3670F134EF10A76A453EEA8E /* WebViewTuning.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = WebViewTuning.swift; path = ../Sources/WebViewTuning.swift; sourceTree = "<group>"; };
 		3A3689CD45128487FCF1BE87 /* SponsorBlock.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = SponsorBlock.swift; path = ../Sources/Shield/SponsorBlock.swift; sourceTree = "<group>"; };
 		3C8762688EFC5D00189FCEBA /* IOSStartPageView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = IOSStartPageView.swift; sourceTree = "<group>"; };
@@ -176,6 +178,7 @@
 				88500E06C8FCCECBEFD675E1 /* RenBirdCompanion.swift */,
 				FDF3F2B75D44BEA0387F0B88 /* ScrollProbe.swift */,
 				99E5C12DB05EA2125A81917A /* ShadowShield.swift */,
+				35A9BFE452669B248BAA9E7A /* SiteBrandTint.swift */,
 				B11A4B51E244383C9C21A54A /* SkyCelestial.swift */,
 				6FD3751BD2A9932893CFD952 /* SkyDebugHUD.swift */,
 				D0F76C22461B53197233E9CD /* SkyEngineView.swift */,
@@ -307,6 +310,7 @@
 				CE04ED661D116221B25E7312 /* ShadowShield.swift in Sources */,
 				2CB0A7BFB3F9BAEFEDEE5301 /* ShieldEngine.swift in Sources */,
 				1DF6716CE40FD503E3572DB9 /* ShieldModels.swift in Sources */,
+				DA9EF88C0CA64C4E300092D4 /* SiteBrandTint.swift in Sources */,
 				D443E0DD08F76A9A1536CE68 /* SkyCelestial.swift in Sources */,
 				22F77F70B08B3874BC5822A8 /* SkyDebugHUD.swift in Sources */,
 				50F21159281294DDB701C5E4 /* SkyEngineView.swift in Sources */,

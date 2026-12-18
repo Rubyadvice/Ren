@@ -13,8 +13,22 @@ private struct TabSwitcherState: Equatable {
     var offset: Int
 }
 
+private struct TabTearOffState: Equatable {
+    let tabID: UUID
+    let title: String
+    let subtitle: String
+    let startCenter: CGPoint
+    var currentLocation: CGPoint
+    let pillWidth: CGFloat
+    var isDetached: Bool = false
+    var isSettling: Bool = false
+    var isCommitting: Bool = false
+}
+
 struct BrowserView: View {
     @State private var session: BrowserSession
+    @State private var detachedToken: UUID?
+    @State private var detachedPlacement: DetachedWindowPlacement?
     @State private var address = ""
     @State private var showsControls = true
     @State private var toolbarExpanded = true
@@ -23,6 +37,9 @@ struct BrowserView: View {
     @State private var compactStripWidth: CGFloat = 0
     @State private var requestedAddressFocus: AddressFocusRequest?
     @State private var tabSwitcher: TabSwitcherState?
+    @State private var tearOff: TabTearOffState?
+    @State private var tearOffTab: BrowserTab?
+    @State private var tearOffTask: Task<Void, Never>?
     @State private var pinchProgress: CGFloat = 0
     @State private var viewportSize: CGSize = .zero
     @State private var tabBarFrames: [UUID: CGRect] = [:]
@@ -41,14 +58,23 @@ struct BrowserView: View {
     @FocusState private var editingTabID: UUID?
     @FocusState private var findFocused: Bool
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.openWindow) private var openWindow
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.controlActiveState) private var controlActiveState
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
     @Environment(\.colorSchemeContrast) private var contrast
 
-    init(library: BrowserLibrary) {
-        _session = State(initialValue: BrowserSession(library: library))
+    init(library: BrowserLibrary, detachedToken: UUID? = nil) {
+        if let detachedToken, let resolved = DetachedTabHandoff.shared.resolve(token: detachedToken, library: library) {
+            _session = State(initialValue: resolved.session)
+            _detachedToken = State(initialValue: detachedToken)
+            _detachedPlacement = State(initialValue: resolved.placement)
+        } else {
+            _session = State(initialValue: BrowserSession(library: library))
+            _detachedToken = State(initialValue: nil)
+            _detachedPlacement = State(initialValue: nil)
+        }
     }
 
     private var tabStripPinned: Bool {
@@ -153,6 +179,13 @@ struct BrowserView: View {
                 if showsControls && tab.page.fullscreenState == .notInFullscreen { floatingToolbar }
             }
             .overlay {
+                if let tearOff, let tearOffTab {
+                    tabTearOffPreview(state: tearOff, tab: tearOffTab)
+                        .allowsHitTesting(false)
+                        .zIndex(20)
+                }
+            }
+            .overlay {
                 if let minimizingFlight {
                     MinimizingTabFlightView(flight: minimizingFlight, contrast: contrast)
                 }
@@ -172,6 +205,19 @@ struct BrowserView: View {
             .frame(minWidth: 660, minHeight: 420)
             .navigationTitle(tab.displayTitle)
         return content
+            .background {
+                if let placement = detachedPlacement {
+                    DetachedWindowPositioner(placement: placement, reduceMotion: reduceMotion) {
+                        if let token = detachedToken {
+                            DetachedTabHandoff.shared.finish(token: token)
+                            detachedToken = nil
+                        }
+                        detachedPlacement = nil
+                    }
+                    .allowsHitTesting(false)
+                    .accessibilityHidden(true)
+                }
+            }
             .onAppear {
                 session.openInitialPage()
                 session.updateAdaptiveDarkMode(systemIsDark: colorScheme == .dark)
@@ -272,35 +318,46 @@ struct BrowserView: View {
             }
             let rightWidth = max(0, totalWidth - dividerWidth - leftWidth)
 
-            HStack(spacing: 0) {
-                splitPane(
-                    for: primaryTab,
-                    isSplit: secondaryTab != nil,
-                    isFocused: secondaryTab != nil && session.active === primaryTab
-                )
-                .frame(width: leftWidth, height: geometry.size.height)
+            ZStack(alignment: .leading) {
+                // Keep all tabs mounted in the window hierarchy so background audio/video
+                // continues playing uninterrupted when switching tabs.
+                ForEach(session.tabs) { candidate in
+                    let isLeft = candidate === primaryTab
+                    let isRight = candidate === secondaryTab
+                    let isVisible = isLeft || isRight
+                    let paneWidth = isRight ? rightWidth : (isLeft ? leftWidth : totalWidth)
+                    let paneOffsetX: CGFloat = isRight ? (leftWidth + dividerWidth) : 0
 
-                if let rightTab = secondaryTab {
-                    splitDivider(totalWidth: totalWidth)
                     splitPane(
-                        for: rightTab,
-                        isSplit: true,
-                        isFocused: session.active === rightTab
+                        for: candidate,
+                        isSplit: secondaryTab != nil && isVisible,
+                        isFocused: secondaryTab != nil && session.active === candidate,
+                        isVisible: isVisible
                     )
-                    .frame(width: rightWidth, height: geometry.size.height)
-                    .transition(.identity)
+                    .frame(width: paneWidth, height: geometry.size.height)
+                    .offset(x: paneOffsetX)
+                    .opacity(isVisible ? 1 : 0)
+                    .allowsHitTesting(isVisible)
+                    .accessibilityHidden(!isVisible)
+                    .zIndex(isVisible ? 1 : 0)
+                }
+
+                if secondaryTab != nil {
+                    splitDivider(totalWidth: totalWidth)
+                        .frame(height: geometry.size.height)
+                        .offset(x: leftWidth)
+                        .zIndex(5)
                 }
             }
         }
     }
 
-    private func splitPane(for tab: BrowserTab, isSplit: Bool, isFocused: Bool) -> some View {
-        let showsSky = showsStartPage(for: tab) || pinchProgress > 0
-        return pageContent(for: tab)
-            .id(tab.id)
+    private func splitPane(for tab: BrowserTab, isSplit: Bool, isFocused: Bool, isVisible: Bool) -> some View {
+        let showsSky = isVisible && (showsStartPage(for: tab) || pinchProgress > 0)
+        return pageContent(for: tab, isVisible: isVisible)
             .background {
                 // The sky belongs to the pane. Changing its tab only replaces the page above it.
-                if session.library.weatherSkyBackgroundEnabled {
+                if isVisible && session.library.weatherSkyBackgroundEnabled {
                     SkyBackgroundView(scene: session.library.weatherSkyScene, isActive: showsSky)
                         .opacity(showsSky ? 1 : 0)
                         .animation(reduceMotion ? nil : .easeOut(duration: 0.24), value: showsSky)
@@ -362,19 +419,19 @@ struct BrowserView: View {
         return tab.isOnStartPage
     }
 
-    private func pageContent(for tab: BrowserTab) -> some View {
-        let collapsible = tabStripVisible && !tabStripPinned
+    private func pageContent(for tab: BrowserTab, isVisible: Bool) -> some View {
+        let collapsible = isVisible && tabStripVisible && !tabStripPinned
         let cover = tab.transition.cover
         let showsStartPage = showsStartPage(for: tab)
         let fade: Animation? = reduceMotion ? nil : .easeOut(duration: 0.24)
 
         let duplicateSource: BrowserTab? = {
-            guard let pair = session.splitPair, pair.right === tab, !pair.left.isOnStartPage,
+            guard isVisible, let pair = session.splitPair, pair.right === tab, !pair.left.isOnStartPage,
                   pair.left.page.url != nil else { return nil }
             return pair.left
         }()
         return ZStack {
-            if showsStartPage || pinchProgress > 0 {
+            if isVisible && (showsStartPage || pinchProgress > 0) {
                 StartPageView(
                     library: session.library,
                     duplicateSplitHost: duplicateSource.map { $0.page.url?.host() ?? $0.displayTitle },
@@ -389,13 +446,13 @@ struct BrowserView: View {
                 .transition(.asymmetric(insertion: .identity, removal: .opacity))
             }
             PageWebView(tab: tab, session: session, collapsible: collapsible, onCollapse: collapseToolbar)
-                .clipShape(.rect(cornerRadius: reduceMotion ? 0 : pinchProgress * 18))
-                .scaleEffect(reduceMotion ? 1 : 1 - pinchProgress * 0.14)
+                .clipShape(.rect(cornerRadius: (isVisible && !reduceMotion) ? pinchProgress * 18 : 0))
+                .scaleEffect((isVisible && !reduceMotion) ? 1 - pinchProgress * 0.14 : 1)
                 .opacity(showsStartPage ? 0 : 1)
-                .allowsHitTesting(!showsStartPage && cover == nil)
-                .accessibilityHidden(showsStartPage || cover != nil)
+                .allowsHitTesting(isVisible && !showsStartPage && cover == nil)
+                .accessibilityHidden(!isVisible || showsStartPage || cover != nil)
                 .zIndex(1)
-            if case .webpage(let image) = cover {
+            if isVisible, case .webpage(let image) = cover {
                 Image(platformImage: image)
                     .resizable()
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -528,21 +585,37 @@ struct BrowserView: View {
             if session.tabs.count >= 2 {
                 compactTabStrip(maxWidth: maxStripWidth)
             } else {
+                let siteTint = siteBrandTint(for: tab)
                 Button {
                     setToolbarExpanded(true)
                 } label: {
                     HStack(spacing: 6) {
                         Image(systemName: tab.isOnStartPage ? "magnifyingglass" : "globe")
                             .font(.system(size: 11, weight: .semibold))
-                            .foregroundStyle(.secondary)
+                            .foregroundStyle(siteTint?.opacity(0.92) ?? .secondary)
                         Text(tab.siteName ?? "Search")
                             .font(.system(size: 13, weight: .semibold))
                             .lineLimit(1)
                             .truncationMode(.tail)
                     }
-                    .frame(maxWidth: .infinity, minHeight: 32)
-                    .contentShape(.rect)
+                    .padding(.horizontal, siteTint != nil ? 11 : 0)
+                    .frame(maxWidth: .infinity, minHeight: 28)
+                    .background {
+                        if let siteTint {
+                            SiteLiquidGlassPillBackground(
+                                tint: siteTint,
+                                colorScheme: colorScheme,
+                                reduceTransparency: reduceTransparency,
+                                contrast: contrast
+                            )
+                        }
+                    }
+                    .padding(.horizontal, siteTint != nil ? 2 : 0)
+                    .frame(minHeight: 32)
+                    .contentShape(Capsule())
                 }
+                .animation(reduceMotion ? nil : .easeInOut(duration: 0.30), value: tab.address)
+                .animation(reduceMotion ? nil : .easeInOut(duration: 0.25), value: session.library.siteToolbarTintEnabled)
                 .buttonStyle(.plain)
                 .help("Expand toolbar")
                 .accessibilityLabel("Expand toolbar, \(tab.displayTitle)")
@@ -596,6 +669,7 @@ struct BrowserView: View {
 
     private func compactTabPill(_ tab: BrowserTab, isActive: Bool) -> some View {
         let title = compactTabTitle(for: tab)
+        let siteTint = isActive ? siteBrandTint(for: tab) : nil
         return Button {
             if isActive {
                 setToolbarExpanded(true)
@@ -607,7 +681,7 @@ struct BrowserView: View {
                 if isActive {
                     Image(systemName: tab.isOnStartPage ? "magnifyingglass" : "globe")
                         .font(.system(size: 10, weight: .semibold))
-                        .foregroundStyle(.secondary)
+                        .foregroundStyle(siteTint?.opacity(0.92) ?? .secondary)
                 }
                 Text(title)
                     .font(.system(size: 12, weight: isActive ? .semibold : .medium))
@@ -618,10 +692,19 @@ struct BrowserView: View {
             .padding(.horizontal, 9)
             .frame(minWidth: 50, maxWidth: 112, minHeight: 28)
             .background {
-                Capsule().fill(isActive ? activeTabTint : .primary.opacity(contrast == .increased ? 0.12 : 0.06))
+                if let siteTint {
+                    SiteLiquidGlassPillBackground(
+                        tint: siteTint,
+                        colorScheme: colorScheme,
+                        reduceTransparency: reduceTransparency,
+                        contrast: contrast
+                    )
+                } else {
+                    Capsule().fill(isActive ? activeTabTint : .primary.opacity(contrast == .increased ? 0.12 : 0.06))
+                }
             }
             .overlay {
-                if contrast == .increased {
+                if contrast == .increased && siteTint == nil {
                     Capsule().strokeBorder(.primary.opacity(isActive ? 0.55 : 0.30), lineWidth: 1)
                 }
             }
@@ -635,7 +718,16 @@ struct BrowserView: View {
             .contentShape(Capsule())
         }
         .buttonStyle(.plain)
-        .help(isActive ? "Expand toolbar" : tab.displayTitle)
+        .opacity(tearOff?.tabID == tab.id ? (tearOff?.isDetached == true ? 0.16 : 0.36) : 1)
+        .scaleEffect(tearOff?.tabID == tab.id ? 0.94 : 1)
+        .animation(reduceMotion ? nil : .spring(duration: 0.28, bounce: 0.12), value: tearOff?.tabID == tab.id)
+        .animation(reduceMotion ? nil : .spring(duration: 0.28, bounce: 0.12), value: tearOff?.isDetached)
+        .onGeometryChange(for: CGRect.self, of: { $0.frame(in: .named("browserViewport")) }) { frame in
+            guard !frame.isEmpty else { return }
+            tabBarFrames[tab.id] = frame
+        }
+        .simultaneousGesture(tabTearOffGesture(for: tab))
+        .help(isActive ? "Expand toolbar · Drag out to open in new window" : "\(tab.displayTitle) · Drag out to open in new window")
         .accessibilityLabel(isActive ? "Expand toolbar, \(tab.displayTitle)" : "Switch to \(tab.displayTitle)")
         .accessibilityValue(isActive && tab.transition.awaitingPresentation ? "Loading" : "")
     }
@@ -643,6 +735,7 @@ struct BrowserView: View {
     private func compactSplitTabPill(_ pair: SplitViewPair, isActiveGroup: Bool) -> some View {
         let leftActive = session.active === pair.left
         let rightActive = session.active === pair.right
+        let siteTint = isActiveGroup ? siteBrandTint(for: session.active) : nil
         return HStack(spacing: 2) {
             compactSplitPaneButton(pair.left, isActive: leftActive)
             Rectangle()
@@ -653,10 +746,21 @@ struct BrowserView: View {
         .padding(.horizontal, 5)
         .frame(height: 28)
         .background {
-            Capsule().fill(isActiveGroup ? activeTabTint : .primary.opacity(contrast == .increased ? 0.12 : 0.06))
+            if let siteTint {
+                SiteLiquidGlassPillBackground(
+                    tint: siteTint,
+                    colorScheme: colorScheme,
+                    reduceTransparency: reduceTransparency,
+                    contrast: contrast
+                )
+            } else {
+                Capsule().fill(isActiveGroup ? activeTabTint : .primary.opacity(contrast == .increased ? 0.12 : 0.06))
+            }
         }
         .overlay {
-            Capsule().strokeBorder(Color.accentColor.opacity(isActiveGroup ? 0.65 : 0.30), lineWidth: 1)
+            if siteTint == nil {
+                Capsule().strokeBorder(Color.accentColor.opacity(isActiveGroup ? 0.65 : 0.30), lineWidth: 1)
+            }
         }
     }
 
@@ -707,17 +811,31 @@ struct BrowserView: View {
                             let isActiveSlot = slot.contains(session.active)
                             switch slot {
                             case .single(let tab):
+                                let activeSiteTint = isActiveSlot ? siteBrandTint(for: tab) : nil
                                 tabItem(tab, isActive: isActiveSlot)
                                     .frame(width: isActiveSlot ? widths.active : widths.inactive)
                                     .background {
-                                        Capsule().fill(isActiveSlot ? activeTabTint : .primary.opacity(0.06))
+                                        if let activeSiteTint {
+                                            SiteLiquidGlassPillBackground(
+                                                tint: activeSiteTint,
+                                                colorScheme: colorScheme,
+                                                reduceTransparency: reduceTransparency,
+                                                contrast: contrast
+                                            )
+                                        } else {
+                                            Capsule().fill(isActiveSlot ? activeTabTint : .primary.opacity(0.06))
+                                        }
                                     }
-                                    .opacity(minimizingFlight?.tabID == tab.id ? 0 : 1)
+                                    .opacity(minimizingFlight?.tabID == tab.id ? 0 : (tearOff?.tabID == tab.id ? (tearOff?.isDetached == true ? 0.16 : 0.36) : 1))
+                                    .scaleEffect(tearOff?.tabID == tab.id ? 0.94 : 1)
+                                    .animation(reduceMotion ? nil : .spring(duration: 0.28, bounce: 0.12), value: tearOff?.tabID == tab.id)
+                                    .animation(reduceMotion ? nil : .spring(duration: 0.28, bounce: 0.12), value: tearOff?.isDetached)
                                     .onGeometryChange(for: CGRect.self, of: { $0.frame(in: .named("browserViewport")) }) { frame in
                                         guard !frame.isEmpty else { return }
                                         tabBarFrames[tab.id] = frame
                                         launchMinimizeFlight(for: tab.id, to: frame)
                                     }
+                                    .simultaneousGesture(tabTearOffGesture(for: tab))
                                     .id(slot.id)
                             case .split(let pair):
                                 splitTabGroupItem(pair, isActiveGroup: isActiveSlot)
@@ -788,6 +906,11 @@ struct BrowserView: View {
         .blue.opacity(contrast == .increased ? 0.26 : 0.18)
     }
 
+    private func siteBrandTint(for tab: BrowserTab) -> Color? {
+        guard session.library.siteToolbarTintEnabled, !tab.isOnStartPage else { return nil }
+        return SiteBrandTintStore.shared.tintColor(for: tab.page.url, pageThemeColor: tab.page.themeColor)
+    }
+
     private func slotWidths(in width: CGFloat, spacing: CGFloat, slots: [TabSlot]) -> (active: CGFloat, inactive: CGFloat) {
         let inactiveCount = CGFloat(max(0, slots.count - 1))
         let available = width - (inactiveCount + 2) * spacing
@@ -804,7 +927,8 @@ struct BrowserView: View {
         let isInsecure = !tab.address.isEmpty && !tab.page.hasOnlySecureContent
             && (tab.page.url?.scheme?.lowercased() == "http" || !tab.page.isLoading)
         let iconSymbol = tab.address.isEmpty ? "magnifyingglass" : (isInsecure ? "exclamationmark.triangle" : "lock")
-        let iconColor: Color = isInsecure ? .orange : .secondary
+        let siteTint = (!tab.address.isEmpty && !isInsecure) ? siteBrandTint(for: tab) : nil
+        let iconColor: Color = isInsecure ? .orange : (siteTint?.opacity(0.88) ?? .secondary)
         let showsSearchShortcut = tab.isOnStartPage && session.tabSlots.count <= 1 && editingTabID != tab.id
         let shortcut = Text("⌘L")
             .font(.system(size: 11, weight: .regular))
@@ -1403,6 +1527,205 @@ struct BrowserView: View {
     private func animateControls(_ action: () -> Void) {
         withAnimation(reduceMotion ? nil : .spring(duration: 0.28, bounce: 0.08), action)
     }
+
+    // MARK: - Drag Tab Out to New Window
+
+    private func tabTearOffGesture(for tab: BrowserTab) -> some Gesture {
+        DragGesture(minimumDistance: 8, coordinateSpace: .named("browserViewport"))
+            .onChanged { value in
+                guard session.tabs.count > 1, editingTabID != tab.id else { return }
+                if tearOff == nil {
+                    tearOffTask?.cancel()
+                    if tab.thumbnail == nil && !tab.isOnStartPage {
+                        tab.captureThumbnail()
+                    }
+                    let frame = tabBarFrames[tab.id]
+                    let startCenter = frame.map { CGPoint(x: $0.midX, y: $0.midY) } ?? value.startLocation
+                    let width = max(92, min(210, frame?.width ?? 140))
+                    tearOffTab = tab
+                    tearOff = TabTearOffState(
+                        tabID: tab.id,
+                        title: tab.siteName ?? tab.displayTitle,
+                        subtitle: tab.page.url?.host() ?? "Start Page",
+                        startCenter: startCenter,
+                        currentLocation: value.location,
+                        pillWidth: width
+                    )
+                }
+                guard var current = tearOff, current.tabID == tab.id, !current.isSettling else { return }
+                let dx = value.location.x - current.startCenter.x
+                let dy = value.location.y - current.startCenter.y
+                let distance = hypot(dx, dy)
+                let nowDetached = abs(dy) > 42 || distance > 58
+                if nowDetached != current.isDetached {
+                    if nowDetached {
+                        NSHapticFeedbackManager.defaultPerformer.perform(.alignment, performanceTime: .default)
+                    }
+                    withAnimation(reduceMotion ? nil : .spring(duration: 0.34, bounce: 0.16)) {
+                        tearOff?.isDetached = nowDetached
+                        tearOff?.currentLocation = value.location
+                    }
+                } else {
+                    current.currentLocation = value.location
+                    tearOff = current
+                }
+            }
+            .onEnded { _ in
+                guard let current = tearOff, current.tabID == tab.id, !current.isSettling else { return }
+                if current.isDetached {
+                    let dropScreenPoint = NSEvent.mouseLocation
+                    let windowSize = NSApp.keyWindow?.frame.size ?? CGSize(width: 1100, height: 760)
+                    withAnimation(reduceMotion ? nil : .spring(duration: 0.24, bounce: 0.08)) {
+                        tearOff?.isSettling = true
+                        tearOff?.isCommitting = true
+                    }
+                    tearOffTask?.cancel()
+                    tearOffTask = Task { @MainActor in
+                        animateControls {
+                            _ = session.detach(tab)
+                        }
+                        // Yield one runloop turn so the source window cleanly unmounts the tab's WebView
+                        // before the new window attaches the live WebPage.
+                        await Task.yield()
+                        let placement = DetachedWindowPlacement(screenPoint: dropScreenPoint, size: windowSize)
+                        let token = DetachedTabHandoff.shared.stage(tab: tab, placement: placement)
+                        openWindow(id: "detached-browser", value: token)
+                        try? await Task.sleep(for: .milliseconds(reduceMotion ? 10 : 220))
+                        guard !Task.isCancelled else { return }
+                        tearOff = nil
+                        tearOffTab = nil
+                    }
+                } else {
+                    withAnimation(reduceMotion ? nil : .spring(duration: 0.30, bounce: 0.14)) {
+                        tearOff?.isSettling = true
+                        tearOff?.isDetached = false
+                        tearOff?.currentLocation = current.startCenter
+                    }
+                    tearOffTask?.cancel()
+                    tearOffTask = Task { @MainActor in
+                        try? await Task.sleep(for: .milliseconds(reduceMotion ? 10 : 280))
+                        guard !Task.isCancelled else { return }
+                        tearOff = nil
+                        tearOffTab = nil
+                    }
+                }
+            }
+    }
+
+    @ViewBuilder
+    private func tabTearOffPreview(state: TabTearOffState, tab: BrowserTab) -> some View {
+        let siteTint = siteBrandTint(for: tab)
+        let cardWidth: CGFloat = state.isDetached ? 236 : state.pillWidth
+        let cardHeight: CGFloat = state.isDetached ? 154 : 30
+        let cornerRadius: CGFloat = state.isDetached ? 18 : 15
+
+        ZStack {
+            if state.isDetached {
+                VStack(spacing: 0) {
+                    ZStack {
+                        if let thumbnail = tab.thumbnail {
+                            Image(platformImage: thumbnail)
+                                .resizable()
+                                .aspectRatio(contentMode: .fill)
+                                .frame(width: cardWidth, height: cardHeight - 36)
+                                .clipped()
+                        } else {
+                            LinearGradient(
+                                colors: [
+                                    (siteTint ?? Color.accentColor).opacity(colorScheme == .dark ? 0.24 : 0.18),
+                                    Color(nsColor: .windowBackgroundColor).opacity(0.65)
+                                ],
+                                startPoint: .topLeading,
+                                endPoint: .bottomTrailing
+                            )
+                            VStack(spacing: 6) {
+                                Image(systemName: tab.isOnStartPage ? "sparkles" : "globe")
+                                    .font(.system(size: 22, weight: .light))
+                                    .foregroundStyle(siteTint?.opacity(0.90) ?? .secondary)
+                                Text(state.subtitle)
+                                    .font(.system(size: 11, weight: .medium))
+                                    .foregroundStyle(.secondary)
+                                    .lineLimit(1)
+                            }
+                            .padding(.horizontal, 12)
+                        }
+                    }
+                    .frame(width: cardWidth, height: cardHeight - 36)
+                    .clipped()
+
+                    HStack(spacing: 6) {
+                        Image(systemName: "macwindow.badge.plus")
+                            .font(.system(size: 11, weight: .semibold))
+                            .foregroundStyle(siteTint?.opacity(0.92) ?? Color.accentColor)
+                        Text(state.title)
+                            .font(.system(size: 12, weight: .semibold))
+                            .lineLimit(1)
+                            .truncationMode(.tail)
+                        Spacer(minLength: 4)
+                        Text("New Window")
+                            .font(.system(size: 10, weight: .medium))
+                            .foregroundStyle(.secondary)
+                    }
+                    .padding(.horizontal, 11)
+                    .frame(height: 36)
+                }
+                .transition(.opacity)
+            } else {
+                HStack(spacing: 6) {
+                    Image(systemName: tab.isOnStartPage ? "magnifyingglass" : "globe")
+                        .font(.system(size: 11, weight: .semibold))
+                        .foregroundStyle(siteTint?.opacity(0.92) ?? .secondary)
+                    Text(state.title)
+                        .font(.system(size: 12, weight: .semibold))
+                        .lineLimit(1)
+                        .truncationMode(.tail)
+                }
+                .padding(.horizontal, 12)
+                .frame(width: cardWidth, height: cardHeight)
+                .transition(.opacity)
+            }
+        }
+        .frame(width: cardWidth, height: cardHeight)
+        .background {
+            if reduceTransparency || contrast == .increased {
+                RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
+                    .fill(Color(nsColor: .controlBackgroundColor))
+                    .overlay {
+                        RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
+                            .strokeBorder((siteTint ?? .primary).opacity(0.45), lineWidth: 1)
+                    }
+            } else {
+                RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
+                    .fill((siteTint ?? Color.accentColor).opacity(colorScheme == .dark ? 0.16 : 0.12))
+                    .glassEffect(.regular, in: .rect(cornerRadius: cornerRadius))
+                    .overlay {
+                        RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
+                            .strokeBorder(
+                                LinearGradient(
+                                    colors: [
+                                        (siteTint ?? .white).opacity(colorScheme == .dark ? 0.42 : 0.55),
+                                        .white.opacity(0.14)
+                                    ],
+                                    startPoint: .topLeading,
+                                    endPoint: .bottomTrailing
+                                ),
+                                lineWidth: 0.9
+                            )
+                    }
+            }
+        }
+        .clipShape(RoundedRectangle(cornerRadius: cornerRadius, style: .continuous))
+        .shadow(
+            color: (siteTint ?? .black).opacity(state.isDetached ? 0.24 : 0.18),
+            radius: state.isDetached ? 24 : 12,
+            y: state.isDetached ? 12 : 5
+        )
+        .scaleEffect(state.isCommitting ? 1.14 : (state.isDetached ? 1.0 : 1.04))
+        .opacity(state.isCommitting ? 0 : 1)
+        .position(state.currentLocation)
+        .animation(reduceMotion ? nil : .spring(duration: 0.34, bounce: 0.16), value: state.isDetached)
+        .animation(reduceMotion ? nil : .easeOut(duration: 0.20), value: state.isCommitting)
+    }
 }
 
 private struct DraggableFloatingToolbar<Expanded: View, Compact: View>: View {
@@ -1744,7 +2067,11 @@ private struct PageWebView: View {
                 WebViewTuning(
                     zoomPercent: tab.zoomPercent,
                     isStartPage: tab.isOnStartPage,
-                    highRefreshRate: session.library.highRefreshRateEnabled
+                    highRefreshRate: HighRefreshRate.pageRenderingUnlocked(
+                        setting: session.library.highRefreshRateEnabled,
+                        turboMode: session.library.turboModeEnabled,
+                        url: tab.page.url
+                    )
                 )
                     .allowsHitTesting(false)
                     .accessibilityHidden(true)
@@ -1855,6 +2182,72 @@ private struct PaneFocusTracker: NSViewRepresentable {
                     onFocus?()
                 }
                 return event
+            }
+        }
+    }
+}
+
+private struct DetachedWindowPositioner: NSViewRepresentable {
+    let placement: DetachedWindowPlacement
+    let reduceMotion: Bool
+    let onPositioned: () -> Void
+
+    func makeNSView(context: Context) -> PositionView {
+        PositionView()
+    }
+
+    func updateNSView(_ view: PositionView, context: Context) {
+        view.placement = placement
+        view.reduceMotion = reduceMotion
+        view.onPositioned = onPositioned
+        view.applyIfNeeded()
+    }
+
+    final class PositionView: NSView {
+        var placement: DetachedWindowPlacement?
+        var reduceMotion = false
+        var onPositioned: (() -> Void)?
+        private var applied = false
+
+        override func viewDidMoveToWindow() {
+            super.viewDidMoveToWindow()
+            applyIfNeeded()
+        }
+
+        func applyIfNeeded() {
+            guard !applied, let window, let placement else { return }
+            applied = true
+
+            let screen = NSScreen.screens.first { $0.frame.contains(placement.screenPoint) }
+                ?? window.screen
+                ?? NSScreen.main
+            let visible = screen?.visibleFrame ?? NSRect(x: 0, y: 0, width: 1440, height: 900)
+            let width = min(placement.size.width, visible.width)
+            let height = min(placement.size.height, visible.height)
+
+            var originX = placement.screenPoint.x - width / 2
+            var originY = placement.screenPoint.y - height * 0.55
+            originX = min(max(originX, visible.minX), visible.maxX - width)
+            originY = min(max(originY, visible.minY), visible.maxY - height)
+            let targetFrame = NSRect(x: originX, y: originY, width: width, height: height)
+
+            if reduceMotion {
+                window.setFrame(targetFrame, display: true)
+                window.makeKeyAndOrderFront(nil)
+            } else {
+                window.alphaValue = 0
+                window.setFrame(targetFrame, display: true)
+                window.makeKeyAndOrderFront(nil)
+                NSAnimationContext.runAnimationGroup { ctx in
+                    ctx.duration = 0.22
+                    ctx.timingFunction = CAMediaTimingFunction(name: .easeOut)
+                    window.animator().alphaValue = 1
+                }
+            }
+
+            let callback = onPositioned
+            DispatchQueue.main.async {
+                callback?()
             }
         }
     }
