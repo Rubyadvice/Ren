@@ -19,6 +19,15 @@ final class BrowserTab: Identifiable {
     @ObservationIgnored private var navigationObserver: Task<Void, Never>?
     private var homepageVisit: (requested: URL, landing: URL)?
     private let pageScripts: WKUserContentController
+    /// This tab's script controller. Its WKWebView shares the same instance,
+    /// which lets view code find the right web view when several tabs are loaded.
+    var contentController: WKUserContentController { pageScripts }
+    #if os(iOS)
+    // Keep viewport state with its web view when switching between loaded tabs.
+    var hasRoomForFloatingToolbar = false
+    var webZoomScale: CGFloat = 1
+    var resetZoomTrigger = 0
+    #endif
     private let crispTypeWorld = WKContentWorld.world(name: "Ren CrispType")
     private var crispType: CrispType
     private var scrollBoostEnabled: Bool

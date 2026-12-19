@@ -1,0 +1,41 @@
+<!doctype html>
+<html lang="en">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<title>Viewport check</title>
+<style>
+* { box-sizing: border-box }
+body { margin: 0; height: 100dvh; font: 18px system-ui; overflow: hidden }
+header, nav { position: fixed; inset-inline: 0; display: flex; height: 48px; background: #165596 }
+header { top: 0 }
+nav { bottom: 0 }
+main { position: absolute; inset: 48px 0; overflow: auto }
+section { display: flex; overflow-x: auto }
+button { font-size: inherit; min-height: 46px; flex: 1; margin: 0; border: 1px solid #345; background: #e8f1ff }
+section button { flex: none; width: 120px; height: 80px }
+aside { position: sticky; top: 0; background: #ffe6ab }
+article { height: 180dvh; background: linear-gradient(#fff,#aee) }
+</style>
+<header><button>Header action</button></header>
+<main>
+  <section><button>Story first</button><button>Story two</button><button>Story three</button><button>Story last</button></section>
+  <aside>Sticky heading</aside>
+  <article></article>
+  <button>End action</button>
+</main>
+<nav><button>Home action</button><button>Next action</button></nav>
+<script>
+function checkViewport() {
+  const header = document.querySelector('header').getBoundingClientRect();
+  const nav = document.querySelector('nav').getBoundingClientRect();
+  const good = scrollY === 0 && header.top === 0 && Math.abs(nav.bottom - visualViewport.height) < 1
+    && document.elementFromPoint(10, 10)?.closest('header')
+    && document.elementFromPoint(10, nav.bottom - 10)?.closest('nav');
+  document.querySelector('aside').textContent = good ? 'Edges visible' : 'Clipped viewport';
+}
+checkViewport();
+visualViewport.addEventListener('resize', checkViewport);
+document.addEventListener("click", e => {
+  if (e.target.tagName === "BUTTON") e.target.textContent += " OK";
+});
+</script>
+</html>

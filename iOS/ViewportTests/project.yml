@@ -1,0 +1,19 @@
+name: ViewportTests
+targets:
+  ViewportTests:
+    platform: iOS
+    type: bundle.ui-testing
+    deploymentTarget: "26.0"
+    sources: [ViewportTests.swift]
+    settings:
+      base:
+        GENERATE_INFOPLIST_FILE: YES
+        PRODUCT_BUNDLE_IDENTIFIER: local.liquid-glass.browser.ios.ViewportTests
+        SWIFT_VERSION: "6.0"
+schemes:
+  ViewportTests:
+    build:
+      targets:
+        ViewportTests: [test]
+    test:
+      targets: [ViewportTests]

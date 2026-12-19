@@ -56,6 +56,24 @@ final class PageTransition: WebPage.NavigationDeciding {
             return .cancel
         }
 
+        #if os(macOS)
+        // YouTube's phone site sends account actions to Google's basic account
+        // page, which can't switch accounts. Always use desktop YouTube on the Mac.
+        if (action.request.httpMethod ?? "GET").uppercased() == "GET",
+           let destination = action.request.url,
+           let desktop = Self.desktopYouTubeURL(for: destination) {
+            if action.target == nil {
+                onOpenNewTab?(desktop, true)
+            } else if action.target?.isMainFrame == true, let page {
+                // Start the desktop load after this navigation is cancelled.
+                Task { @MainActor in _ = page.load(desktop) }
+            } else {
+                return .allow
+            }
+            return .cancel
+        }
+        #endif
+
         if action.target == nil, !action.shouldPerformDownload,
            let destination = action.request.url,
            ["http", "https"].contains(destination.scheme?.lowercased() ?? "") {
@@ -151,6 +169,17 @@ final class PageTransition: WebPage.NavigationDeciding {
                 try? await Task.sleep(for: .milliseconds(300))
             }
         }
+    }
+
+    /// `m.youtube.com/...` as the same page on `www.youtube.com`, without the
+    /// phone-site query flags; nil for any other address.
+    static func desktopYouTubeURL(for url: URL) -> URL? {
+        guard url.host()?.lowercased() == "m.youtube.com",
+              var parts = URLComponents(url: url, resolvingAgainstBaseURL: false) else { return nil }
+        parts.host = "www.youtube.com"
+        let items = parts.queryItems?.filter { !["ra", "app"].contains($0.name.lowercased()) }
+        parts.queryItems = (items?.isEmpty ?? true) ? nil : items
+        return parts.url
     }
 
     func clear() {

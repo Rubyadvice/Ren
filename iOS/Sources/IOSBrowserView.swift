@@ -7,12 +7,73 @@ private enum ToolbarGestureMode {
     case verticalDrag
 }
 
+private enum ToolbarLayout {
+    static let height: CGFloat = 50
+    static let resetHeight: CGFloat = 44
+    // Keep the web view inside the safe area. SwiftUI otherwise extends a
+    // scrollable view touching its edge under the status bar or home indicator.
+    static let edgeGap: CGFloat = 1
+    static let topGap: CGFloat = 8
+    static let bottomGap: CGFloat = 10
+}
+
+private struct ToolbarScrollState: Hashable {
+    let step: Int
+    let canFloat: Bool?
+
+    init(_ geometry: ScrollGeometry) {
+        let y = geometry.contentOffset.y + geometry.contentInsets.top
+        step = max(0, Int((y / 12).rounded()))
+        // Moving the toolbar below the page costs one toolbar height. Leave
+        // a dead band so the resize cannot immediately reverse that decision.
+        let clearance = ToolbarLayout.height + ToolbarLayout.bottomGap
+        let remaining = geometry.contentSize.height - geometry.visibleRect.maxY
+        canFloat = remaining <= clearance ? false : remaining > 2 * clearance ? true : nil
+    }
+}
+
+// Instagram can reserve 45px for a 60px fixed header. Keep this correction
+// inside the feed so WebKit's viewport and Instagram's bottom bar stay put.
+private enum InstagramStories {
+    static let script = """
+    const id = 'ren-instagram-story-clearance';
+    document.querySelector('style#' + id)?.remove();
+    if (location.pathname !== '/') return true;
+    const header = document.querySelector('header');
+    const row = document.querySelector('main [role="presentation"]:has(ul li [role="button"] canvas)');
+    if (!header || !row) return false;
+    if (getComputedStyle(header).position !== 'fixed') return true;
+    const bar = header.getBoundingClientRect();
+    const top = row.getBoundingClientRect().top + window.scrollY;
+    const missing = Math.ceil(bar.bottom - top);
+    if (bar.top < 0 || bar.width < innerWidth * 0.8 || top < 0 || missing <= 0 || missing > 48) return true;
+    const style = document.createElement('style');
+    style.id = id;
+    const main = row.closest('main');
+    const padding = parseFloat(getComputedStyle(main).paddingTop) + missing;
+    style.textContent = 'main:has([role="presentation"] ul li [role="button"] canvas) { padding-top: ' + padding + 'px !important; }';
+    document.head.append(style);
+    return true;
+    """
+
+    @MainActor
+    static func adjust(_ page: WebPage) async {
+        guard let host = page.url?.host(), ["www.instagram.com", "instagram.com", "m.instagram.com"].contains(host) else { return }
+        // The feed may hydrate after navigation finishes.
+        for delay in [0, 200, 500, 1000, 2000, 4000] {
+            if delay > 0 { try? await Task.sleep(for: .milliseconds(delay)) }
+            guard !Task.isCancelled else { return }
+            if (try? await page.callJavaScript(script, contentWorld: .defaultClient)) as? Bool == true { return }
+        }
+    }
+}
+
 private enum SiteBottomToolbarDetector {
     /// O(1) hit-test probe using `elementsFromPoint` across the bottom strip of the viewport.
     /// Walks ancestors (including Shadow DOM hosts and custom elements like `<ytm-pivot-bar-renderer>`)
     /// so it catches mobile bottom bars on YouTube, Reddit, X, Instagram, etc. regardless of DOM size.
     static let detectScript = """
-    (() => {
+    return (() => {
       const vw = window.innerWidth || document.documentElement.clientWidth || 0;
       const vh = window.innerHeight || document.documentElement.clientHeight || 0;
       if (vw < 200 || vh < 300) return 0;
@@ -44,7 +105,7 @@ private enum SiteBottomToolbarDetector {
                       || role === 'navigation' || role === 'tablist' || role === 'toolbar' || role === 'menubar'
                       || (tag.includes('-') && barTagRe.test(tag));
                     let qualifies = isSemantic;
-                    if (!qualifies) {
+                    if (!qualifies && !el.querySelector('textarea, [contenteditable=true], [role=textbox]')) {
                       const controls = el.querySelectorAll('a, button, [role="button"], [role="tab"], input');
                       qualifies = controls.length >= 2;
                     }
@@ -73,7 +134,7 @@ private enum SiteBottomToolbarDetector {
 
     @MainActor
     static func measureHeight(in page: WebPage) async -> CGFloat {
-        guard let value = try? await page.callJavaScript(detectScript) else { return 0 }
+        guard let value = try? await page.callJavaScript(detectScript, contentWorld: .defaultClient) else { return 0 }
         if let n = value as? NSNumber {
             let h = CGFloat(n.doubleValue)
             return h >= 34 ? min(h, 115) : 0
@@ -109,8 +170,6 @@ struct IOSBrowserView: View {
     @State private var tabSwipeOffset: CGFloat = 0
     @State private var isTabSwiping = false
     @State private var isSettlingTabSwipe = false
-    @State private var webZoomScale: CGFloat = 1.0
-    @State private var resetZoomTrigger = 0
     @State private var siteBottomBarHeight: CGFloat = 0
     @State private var tabGridHapticTick = 0
     @State private var closeTabHapticTick = 0
@@ -140,7 +199,7 @@ struct IOSBrowserView: View {
     }
 
     private var isPageZoomed: Bool {
-        !session.active.isOnStartPage && (webZoomScale > 1.03 || session.active.zoomPercent != 100)
+        !session.active.isOnStartPage && (session.active.webZoomScale > 1.03 || session.active.zoomPercent != 100)
     }
 
     private var liftProgress: CGFloat {
@@ -167,6 +226,12 @@ struct IOSBrowserView: View {
     private var effectiveDockAtTop: Bool {
         let autoTop = hasDetectedSiteBottomBar && session.library.siteBottomBarBehavior == .moveToTop
         return (toolbarAtTop || autoTop) && !isAddressInputActive && !isPageZoomed
+    }
+
+    private var floatsAboveSiteBar: Bool {
+        hasDetectedSiteBottomBar && session.active.hasRoomForFloatingToolbar
+            && session.library.siteBottomBarBehavior == .floatAbove
+            && !effectiveDockAtTop && !isPageZoomed && !isAddressInputActive
     }
 
     var body: some View {
@@ -332,8 +397,12 @@ struct IOSBrowserView: View {
             .onChange(of: session.library.globalPrivacyControlEnabled) { session.updatePerformanceSettings() }
             .onChange(of: ShieldEngine.shared.ruleGeneration) { session.syncShieldRules() }
 
+        let layoutID = "\(tab.id)|\(tab.address)|\(tab.page.isLoading)|\(viewportSize.width)"
         return observed
-            .task(id: "\(tab.id.uuidString)|\(tab.address)|\(tab.page.isLoading)") {
+            .task(id: layoutID) {
+                if !tab.page.isLoading { await InstagramStories.adjust(tab.page) }
+            }
+            .task(id: layoutID) {
                 guard !tab.isOnStartPage else {
                     if siteBottomBarHeight != 0 {
                         animateControls { siteBottomBarHeight = 0 }
@@ -367,7 +436,6 @@ struct IOSBrowserView: View {
                 address = tab.address
                 editingAddress = false
                 showingAddressSearch = false
-                webZoomScale = 1.0
                 siteBottomBarHeight = 0
                 if tab.isOnStartPage { isFullscreenMode = false }
                 if showingFindBar { closeIOSFindBar(for: tab) }
@@ -378,7 +446,7 @@ struct IOSBrowserView: View {
                 if tab.isOnStartPage {
                     isFullscreenMode = false
                     showingAddressSearch = false
-                    webZoomScale = 1.0
+                    tab.webZoomScale = 1.0
                     siteBottomBarHeight = 0
                 }
             }
@@ -460,6 +528,16 @@ struct IOSBrowserView: View {
         let cover = tab.transition.cover
         let holdingStartPage = if case .startPage = cover { true } else { false }
         let showsStartPage = tab.isOnStartPage || holdingStartPage
+        let fullscreen = isActive && (isFullscreenMode || tab.page.fullscreenState != .notInFullscreen)
+        let reserveToolbar = !fullscreen && (!isActive || !toolbarIsHidden)
+        let atTop = isActive && effectiveDockAtTop
+        let toolbarHeight = isActive && isPageZoomed && !isAddressInputActive
+            ? ToolbarLayout.resetHeight : ToolbarLayout.height
+        let edgeGap = fullscreen ? 0 : ToolbarLayout.edgeGap
+        let top = reserveToolbar && atTop ? toolbarHeight + ToolbarLayout.topGap : edgeGap
+        let bottom = reserveToolbar && !atTop && !(isActive && floatsAboveSiteBar)
+            ? toolbarHeight + ToolbarLayout.bottomGap : edgeGap
+        let horizontal = viewportSize.width > viewportSize.height ? edgeGap : 0
         let fade: Animation? = reduceMotion ? nil : .easeOut(duration: 0.24)
 
         return ZStack {
@@ -474,7 +552,6 @@ struct IOSBrowserView: View {
                 .transition(.asymmetric(insertion: .identity, removal: .opacity))
             }
             WebView(tab.page)
-                .ignoresSafeArea()
                 .background {
                     WebViewTuning(
                         zoomPercent: tab.zoomPercent,
@@ -484,16 +561,12 @@ struct IOSBrowserView: View {
                             turboMode: session.library.turboModeEnabled,
                             url: tab.page.url
                         ),
-                        includeTopSafeArea: !isActive || !isFullscreenMode,
-                        extraTopObscuredInset: (isActive && effectiveDockAtTop && !toolbarIsHidden && tab.page.fullscreenState == .notInFullscreen) ? 62 : 0,
-                        includeBottomSafeArea: !isActive || !isFullscreenMode,
-                        bottomObscuredInset: (isActive && (toolbarIsHidden || effectiveDockAtTop || hasDetectedSiteBottomBar || tab.page.fullscreenState != .notInFullscreen)) ? 0 : 62,
-                        resetZoomTrigger: resetZoomTrigger,
+                        resetZoomTrigger: tab.resetZoomTrigger,
+                        contentController: tab.contentController,
                         onZoomScaleChanged: { scale in
-                            guard session.active === tab else { return }
-                            if abs(webZoomScale - scale) > 0.01 {
+                            if abs(tab.webZoomScale - scale) > 0.01 {
                                 withAnimation(reduceMotion ? nil : .spring(duration: 0.42, bounce: 0.16)) {
-                                    webZoomScale = scale
+                                    tab.webZoomScale = scale
                                 }
                             }
                         }
@@ -503,10 +576,14 @@ struct IOSBrowserView: View {
                 }
                 .webViewElementFullscreenBehavior(.enabled)
                 .webViewBackForwardNavigationGestures(.enabled)
-                .webViewOnScrollGeometryChange(for: Int.self, of: {
-                    max(0, Int((($0.contentOffset.y + $0.contentInsets.top) / 12).rounded()))
-                }) { previous, current in
-                    // Cheap state first; tabStripPinned parses URLs.
+                .webViewOnScrollGeometryChange(for: ToolbarScrollState.self, of: {
+                    ToolbarScrollState($0)
+                }) { old, new in
+                    if let canFloat = new.canFloat, tab.hasRoomForFloatingToolbar != canFloat {
+                        tab.hasRoomForFloatingToolbar = canFloat
+                    }
+                    let previous = old.step
+                    let current = new.step
                     guard session.active === tab, !editingAddress, !tab.page.isLoading else { return }
                     if toolbarHidden && current != previous {
                         animateControls {
@@ -526,6 +603,15 @@ struct IOSBrowserView: View {
                     tab.transition.viewport = CGRect(origin: .zero, size: $0)
                 }
                 .onDisappear { tab.transition.viewport = .zero }
+                // Give WebKit the actual usable rectangle from the first layout. Changing
+                // obscuredContentInsets after navigation can leave the document scrolled
+                // under the status bar, especially when switching between loaded tabs.
+                .clipped()
+                .padding(.horizontal, horizontal)
+                .padding(.top, top)
+                .padding(.bottom, bottom)
+                .ignoresSafeArea(.container, edges: fullscreen ? .all : [])
+                .background(Color(uiColor: .systemBackground).ignoresSafeArea())
                 .opacity(showsStartPage ? 0 : 1)
                 .allowsHitTesting(!showsStartPage && cover == nil)
                 .accessibilityHidden(showsStartPage || cover != nil)
@@ -534,7 +620,10 @@ struct IOSBrowserView: View {
                 Image(platformImage: image)
                     .resizable()
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
-                    .ignoresSafeArea()
+                    .padding(.horizontal, horizontal)
+                    .padding(.top, top)
+                    .padding(.bottom, bottom)
+                    .ignoresSafeArea(.container, edges: fullscreen ? .all : [])
                     .transition(.asymmetric(insertion: .identity, removal: .opacity))
                     .allowsHitTesting(false)
                     .accessibilityHidden(true)
@@ -548,7 +637,7 @@ struct IOSBrowserView: View {
                           tab.page.fullscreenState == .notInFullscreen,
                           !isTabSwiping,
                           !isLiftingPage,
-                          webZoomScale <= 1.05 else { return }
+                          tab.webZoomScale <= 1.05 else { return }
                     if isFullscreenMode {
                         if value.magnification < 0.78 || value.magnification > 1.22 {
                             fullscreenHapticTick += 1
@@ -604,9 +693,7 @@ struct IOSBrowserView: View {
     }
 
     private func floatingToolbarOverlay(for tab: BrowserTab) -> some View {
-        let extraBottom = (!effectiveDockAtTop && hasDetectedSiteBottomBar && session.library.siteBottomBarBehavior == .floatAbove && !isPageZoomed)
-            ? min(96, siteBottomBarHeight + 8)
-            : 0
+        let extraBottom = floatsAboveSiteBar ? siteBottomBarHeight : 0
         return ZStack(alignment: .bottom) {
             IOSDraggableToolbar(
                 dockAtTop: effectiveDockAtTop,
@@ -774,9 +861,9 @@ struct IOSBrowserView: View {
     private func resetPageZoom(for tab: BrowserTab) {
         closeTabHapticTick += 1
         tab.setZoom(100)
-        resetZoomTrigger += 1
+        tab.resetZoomTrigger += 1
         withAnimation(reduceMotion ? nil : .spring(duration: 0.42, bounce: 0.16)) {
-            webZoomScale = 1.0
+            tab.webZoomScale = 1.0
         }
     }
 
@@ -1500,8 +1587,8 @@ private struct IOSDraggableToolbar<Content: View>: View {
             .highPriorityGesture(drag)
             .highPriorityGesture(longPress)
             .padding(.horizontal, 14)
-            .padding(.top, dockAtTop ? 8 : 0)
-            .padding(.bottom, dockAtTop ? 0 : (10 + extraBottomOffset))
+            .padding(.top, dockAtTop ? ToolbarLayout.topGap : 0)
+            .padding(.bottom, dockAtTop ? 0 : (ToolbarLayout.bottomGap + extraBottomOffset))
             .scaleEffect(1 - flickProgress * 0.05)
             .opacity(isHidden ? 0 : (1 - flickProgress * 0.55 - hideDragProgress * 0.4))
             .offset(y: isHidden ? (dockAtTop ? -100 : 110) : max(-44, verticalDragOffset))
@@ -1519,7 +1606,7 @@ private struct IOSDraggableToolbar<Content: View>: View {
 
     @ViewBuilder
     private func surface<Inner: View>(@ViewBuilder _ inner: () -> Inner) -> some View {
-        let pillHeight: CGFloat = isZoomResetMode ? 44 : 50
+        let pillHeight = isZoomResetMode ? ToolbarLayout.resetHeight : ToolbarLayout.height
         if reduceTransparency || contrast == .increased {
             inner()
                 .frame(height: pillHeight)

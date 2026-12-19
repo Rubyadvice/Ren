@@ -14,93 +14,112 @@ struct TabSwipeSettings: Codable, Equatable {
 }
 
 enum TabSwipeEvent: Equatable {
-    case changed(offset: Int)
-    case committed(offset: Int)
-    case cancelled
+    /// direction: +1 = next tab (swipe left), -1 = previous tab (swipe right)
+    case swiped(direction: Int)
+    /// Three-finger swipe up -> open a new tab
+    case openNewTab
+    /// Three-finger swipe down -> close the current tab
+    case closeTab
 }
 
 struct TrackpadTabSwipe {
+    private enum Axis {
+        case horizontal
+        case vertical
+    }
+
     private var starts: [AnyHashable: CGPoint] = [:]
     private var rejected = false
-    private var horizontal = false
+    private var axis: Axis?
+    private var triggered = false
     private var distance: CGFloat = 0
-    private var lastReportedOffset: Int?
 
     var ownsScroll: Bool { isActive }
     var hasCandidate: Bool { !starts.isEmpty || rejected }
-    var isActive: Bool { horizontal && !rejected }
+    var isActive: Bool { axis != nil && !rejected }
 
     mutating func update(_ points: [AnyHashable: CGPoint], ended: Bool, settings: TabSwipeSettings) -> TabSwipeEvent? {
         if points.count < 3 {
-            let wasActive = horizontal && !rejected
-            let offset = wasActive && ended ? stepOffset(for: distance, settings: settings) : 0
+            let shouldCommitOnRelease = axis != nil && !rejected && !triggered && ended && abs(distance) >= 12
+            let event = shouldCommitOnRelease ? eventForAxis(axis!, distance: distance, settings: settings) : nil
             if points.isEmpty {
                 reset()
             } else if !starts.isEmpty {
                 reset()
                 rejected = true
             }
-            guard wasActive else { return nil }
-            return ended ? .committed(offset: offset) : .cancelled
+            return event
         }
         guard !rejected else { return nil }
         guard points.count == 3 else {
-            return reject()
+            reject()
+            return nil
         }
         if starts.isEmpty {
             starts = points
             return nil
         }
+        guard !triggered else { return nil }
 
         let movements = points.compactMap { id, point in
             starts[id].map { CGPoint(x: point.x - $0.x, y: point.y - $0.y) }
         }
         guard movements.count == 3 else {
-            return reject()
+            reject()
+            return nil
         }
         let x = movements.map(\.x).reduce(0, +) / 3
         let y = movements.map(\.y).reduce(0, +) / 3
         let spread = movements.map { hypot($0.x - x, $0.y - y) }.max() ?? 0
-        let maxSpread: CGFloat = horizontal ? 28 : 10
+        let maxSpread: CGFloat = axis != nil ? 28 : 10
         guard spread <= maxSpread else {
-            return reject()
+            reject()
+            return nil
         }
-        if !horizontal {
-            horizontal = abs(x) >= 12 && abs(x) > 1.6 * abs(y)
-            if !horizontal, abs(y) >= 12 && abs(y) > 1.6 * abs(x) || max(abs(x), abs(y)) >= 24 {
+        if axis == nil {
+            if abs(x) >= 10 && abs(x) > 1.5 * abs(y) {
+                axis = .horizontal
+            } else if abs(y) >= 10 && abs(y) > 1.5 * abs(x) {
+                axis = .vertical
+            } else if max(abs(x), abs(y)) >= 24 {
                 rejected = true
                 return nil
             }
         }
-        guard horizontal else { return nil }
-        distance = x
-        let offset = stepOffset(for: distance, settings: settings)
-        if offset != lastReportedOffset {
-            lastReportedOffset = offset
-            return .changed(offset: offset)
+        guard let activeAxis = axis else { return nil }
+        distance = activeAxis == .horizontal ? x : y
+
+        let threshold = CGFloat(min(max(20.0 / settings.effectiveSensitivity, 12.0), 46.0))
+        if abs(distance) >= threshold {
+            triggered = true
+            return eventForAxis(activeAxis, distance: distance, settings: settings)
         }
         return nil
     }
 
-    mutating func cancelIfActive() -> TabSwipeEvent? {
-        let wasActive = isActive
+    mutating func cancelIfActive() {
         reset()
-        return wasActive ? .cancelled : nil
     }
 
     mutating func reset() { self = Self() }
 
-    private mutating func reject() -> TabSwipeEvent? {
-        let wasActive = isActive
+    private mutating func reject() {
         rejected = true
-        horizontal = false
-        lastReportedOffset = nil
-        return wasActive ? .cancelled : nil
+        axis = nil
     }
 
-    private func stepOffset(for distance: CGFloat, settings: TabSwipeSettings) -> Int {
-        let steps = Int((distance * settings.effectiveSensitivity / 36).rounded())
-        return settings.reversed ? -steps : steps
+    private func eventForAxis(_ axis: Axis, distance: CGFloat, settings: TabSwipeSettings) -> TabSwipeEvent {
+        switch axis {
+        case .horizontal:
+            // Swipe left (distance < 0) -> next tab (+1); swipe right (distance > 0) -> previous tab (-1).
+            let raw = distance < 0 ? 1 : -1
+            let dir = settings.reversed ? -raw : raw
+            return .swiped(direction: dir)
+        case .vertical:
+            // Trackpad normalizedPosition has +y up, -y down.
+            // Swipe up (distance > 0) -> open a new tab; swipe down (distance < 0) -> close current tab.
+            return distance > 0 ? .openNewTab : .closeTab
+        }
     }
 }
 
@@ -216,9 +235,7 @@ struct TabSwipeMonitor: NSViewRepresentable {
             threeFingerTouchActive = false
             suppressUntilAllLifted = false
             suppressMomentumScroll = false
-            if let event = swipe.cancelIfActive() {
-                onEvent?(event)
-            }
+            swipe.cancelIfActive()
         }
 
         @objc private func resetSwipe(_ notification: Notification) { cancelActiveSwipe() }

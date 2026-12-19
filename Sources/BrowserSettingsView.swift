@@ -325,7 +325,7 @@ struct BrowserSettingsView: View {
         Form {
             Section {
                 Toggle("Swipe with three fingers to switch tabs", isOn: $library.tabSwipe.enabled)
-                Text("Drag laterally with three fingers to open the tab switcher, highlight a website, and release to switch.")
+                Text("Swipe left or right with three fingers to switch tabs (or open a new tab if only one is open). Swipe up to open a new tab, or swipe down to close the current tab.")
                     .font(.callout)
                     .foregroundStyle(.secondary)
             }

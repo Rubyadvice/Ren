@@ -56,6 +56,9 @@ struct WebViewTuning: NSViewRepresentable {
             if !wk.allowsBackForwardNavigationGestures {
                 wk.allowsBackForwardNavigationGestures = true
             }
+            if !wk.allowsMagnification {
+                wk.allowsMagnification = true
+            }
             if abs(wk.pageZoom - targetZoom) > 0.001 {
                 wk.pageZoom = targetZoom
             }
@@ -94,11 +97,10 @@ struct WebViewTuning: UIViewRepresentable {
     let zoomPercent: Int
     let isStartPage: Bool
     var highRefreshRate: Bool = false
-    var includeTopSafeArea: Bool = true
-    var extraTopObscuredInset: CGFloat = 0
-    var includeBottomSafeArea: Bool = true
-    var bottomObscuredInset: CGFloat = 0
     var resetZoomTrigger: Int = 0
+    /// The tab's script controller, used to pick this tab's WKWebView out of
+    /// the other loaded tabs' web views, which share the same view hierarchy.
+    var contentController: WKUserContentController? = nil
     var onZoomScaleChanged: ((CGFloat) -> Void)? = nil
 
     func makeUIView(context: Context) -> BridgeView { BridgeView() }
@@ -106,11 +108,8 @@ struct WebViewTuning: UIViewRepresentable {
     func updateUIView(_ view: BridgeView, context: Context) {
         view.targetZoom = isStartPage ? 1.0 : CGFloat(zoomPercent) / 100.0
         view.highRefreshRate = highRefreshRate
-        view.includeTopSafeArea = !isStartPage && includeTopSafeArea
-        view.extraTopObscuredInset = isStartPage ? 0 : extraTopObscuredInset
-        view.includeBottomSafeArea = !isStartPage && includeBottomSafeArea
-        view.bottomObscuredInset = isStartPage ? 0 : bottomObscuredInset
         view.onZoomScaleChanged = onZoomScaleChanged
+        view.contentController = contentController
         if view.lastResetZoomTrigger != resetZoomTrigger {
             view.lastResetZoomTrigger = resetZoomTrigger
             view.pendingZoomReset = true
@@ -120,22 +119,23 @@ struct WebViewTuning: UIViewRepresentable {
 
     final class BridgeView: UIView {
         var targetZoom: CGFloat = 1.0
-        var includeTopSafeArea = true
-        var extraTopObscuredInset: CGFloat = 0
-        var includeBottomSafeArea = true
-        var bottomObscuredInset: CGFloat = 0
         var highRefreshRate = false
         var lastResetZoomTrigger: Int = 0
         var pendingZoomReset = false
         var onZoomScaleChanged: ((CGFloat) -> Void)?
+        weak var contentController: WKUserContentController? {
+            didSet { if contentController !== oldValue { webView = nil } }
+        }
         private var appliedHighRefreshRate: Bool?
         private var zoomObservation: NSKeyValueObservation?
+        private var sizeObservation: NSKeyValueObservation?
         private weak var webView: WKWebView? {
             didSet {
                 if webView !== oldValue {
                     appliedHighRefreshRate = nil
                     zoomObservation?.invalidate()
                     zoomObservation = nil
+                    sizeObservation = nil
                 }
             }
         }
@@ -152,6 +152,7 @@ struct WebViewTuning: UIViewRepresentable {
 
         deinit {
             zoomObservation?.invalidate()
+            sizeObservation?.invalidate()
         }
 
         override func didMoveToWindow() {
@@ -176,14 +177,21 @@ struct WebViewTuning: UIViewRepresentable {
                 configure(wk)
                 return
             }
-            guard window != nil, !scheduledRetry else { return }
+            scheduleRetry(attemptsLeft: 10)
+        }
+
+        /// A tab's WKWebView can join the window a few frames after this view does.
+        private func scheduleRetry(attemptsLeft: Int) {
+            guard window != nil, !scheduledRetry, attemptsLeft > 0 else { return }
             scheduledRetry = true
-            DispatchQueue.main.async { [weak self] in
+            DispatchQueue.main.asyncAfter(deadline: .now() + .milliseconds(16)) { [weak self] in
                 guard let self else { return }
                 scheduledRetry = false
                 if let wk = webView ?? locateWebView() {
                     webView = wk
                     configure(wk)
+                } else {
+                    scheduleRetry(attemptsLeft: attemptsLeft - 1)
                 }
             }
         }
@@ -191,16 +199,6 @@ struct WebViewTuning: UIViewRepresentable {
         private func configure(_ wk: WKWebView) {
             if !wk.allowsBackForwardNavigationGestures {
                 wk.allowsBackForwardNavigationGestures = true
-            }
-            if wk.scrollView.contentInsetAdjustmentBehavior != .automatic {
-                wk.scrollView.contentInsetAdjustmentBehavior = .automatic
-            }
-            let windowSafe = window?.safeAreaInsets ?? wk.safeAreaInsets
-            let topInset = (includeTopSafeArea ? windowSafe.top : 0) + extraTopObscuredInset
-            let bottomInset = (includeBottomSafeArea ? windowSafe.bottom : 0) + bottomObscuredInset
-            let targetInsets = UIEdgeInsets(top: topInset, left: 0, bottom: bottomInset, right: 0)
-            if wk.obscuredContentInsets != targetInsets {
-                wk.obscuredContentInsets = targetInsets
             }
             if abs(wk.pageZoom - targetZoom) > 0.001 {
                 wk.pageZoom = targetZoom
@@ -210,11 +208,13 @@ struct WebViewTuning: UIViewRepresentable {
                 HighRefreshRate.apply(highRefreshRate, to: wk.configuration.preferences)
             }
             if zoomObservation == nil {
-                zoomObservation = wk.scrollView.observe(\.zoomScale, options: [.initial, .new]) { [weak self] _, change in
-                    guard let scale = change.newValue else { return }
-                    Task { @MainActor [weak self] in
-                        self?.onZoomScaleChanged?(scale)
-                    }
+                // Interactive pinches can change the scroll view's rendered size
+                // without a zoomScale KVO notification. Read the scale after layout.
+                zoomObservation = wk.scrollView.observe(\.zoomScale, options: [.initial, .new]) { [weak self] _, _ in
+                    Task { @MainActor [weak self] in self?.reportZoom() }
+                }
+                sizeObservation = wk.scrollView.observe(\.contentSize, options: [.new]) { [weak self] _, _ in
+                    Task { @MainActor [weak self] in self?.reportZoom() }
                 }
             }
             if pendingZoomReset {
@@ -224,7 +224,21 @@ struct WebViewTuning: UIViewRepresentable {
             }
         }
 
+        private func reportZoom() {
+            guard let scroll = webView?.scrollView else { return }
+            onZoomScaleChanged?(scroll.zoomScale)
+        }
+
         private func locateWebView() -> WKWebView? {
+            // SwiftUI places every loaded tab's web view in one container, so the
+            // nearest WKWebView can belong to another tab. Match the tab's own
+            // script controller when there is one.
+            if let contentController {
+                guard let root = window else { return nil }
+                return findDescendantWebView(in: root) {
+                    $0.configuration.userContentController === contentController
+                }
+            }
             var ancestor: UIView? = superview
             for _ in 0..<6 {
                 guard let current = ancestor else { break }
@@ -236,10 +250,11 @@ struct WebViewTuning: UIViewRepresentable {
             return nil
         }
 
-        private func findDescendantWebView(in view: UIView) -> WKWebView? {
-            if let wk = view as? WKWebView { return wk }
+        private func findDescendantWebView(in view: UIView,
+                                           where matches: (WKWebView) -> Bool = { _ in true }) -> WKWebView? {
+            if let wk = view as? WKWebView { return matches(wk) ? wk : nil }
             for sub in view.subviews {
-                if let found = findDescendantWebView(in: sub) { return found }
+                if let found = findDescendantWebView(in: sub, where: matches) { return found }
             }
             return nil
         }

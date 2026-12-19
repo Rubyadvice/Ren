@@ -8,9 +8,22 @@ private struct AddressFocusRequest: Equatable {
     let selectAll: Bool
 }
 
-private struct TabSwitcherState: Equatable {
-    var anchorIndex: Int
-    var offset: Int
+private struct TabSlideTransition: Equatable {
+    enum Axis: Equatable {
+        case horizontal
+        case vertical
+        case verticalDismiss
+    }
+
+    let id = UUID()
+    let outgoingIDs: Set<UUID>
+    let incomingIDs: Set<UUID>
+    let axis: Axis
+    /// Horizontal: +1 = swipe left (incoming from right), -1 = swipe right (incoming from left)
+    /// Vertical: +1 = swipe up (incoming from bottom)
+    /// VerticalDismiss: +1 = swipe down (outgoing exits downward off the bottom, revealing incoming underneath)
+    let direction: CGFloat
+    var progress: CGFloat
 }
 
 struct BrowserView: View {
@@ -24,17 +37,14 @@ struct BrowserView: View {
     @State private var toolbarAnchor = FloatingToolbarLayout.bottomCenter
     @State private var compactStripWidth: CGFloat = 0
     @State private var requestedAddressFocus: AddressFocusRequest?
-    @State private var tabSwitcher: TabSwitcherState?
+    @State private var tabSlide: TabSlideTransition?
+    @State private var tabSlideTask: Task<Void, Never>?
+    @State private var pendingCloseTab: BrowserTab?
     @State private var tearOffTabID: UUID?
     @State private var tearOffDetached = false
     @State private var tearOffTask: Task<Void, Never>?
-    @State private var pinchProgress: CGFloat = 0
     @State private var viewportSize: CGSize = .zero
     @State private var tabBarFrames: [UUID: CGRect] = [:]
-    @State private var minimizingFlight: MinimizingTabFlight?
-    @State private var minimizeTask: Task<Void, Never>?
-    @State private var pinchSnapshot: PlatformImage?
-    @State private var pinchSnapshotTask: Task<Void, Never>?
     @State private var splitRatio: CGFloat = 0.5
     @State private var showingTabOverview = false
     @State private var showingFindBar = false
@@ -164,20 +174,9 @@ struct BrowserView: View {
                 }
             }
             .overlay {
-                if showsControls && tab.page.fullscreenState == .notInFullscreen { floatingToolbar }
-            }
-            .overlay {
-                if let minimizingFlight {
-                    MinimizingTabFlightView(flight: minimizingFlight, contrast: contrast)
-                }
-            }
-            .overlay {
-                if let tabSwitcher, session.tabSlots.count > 1, tab.page.fullscreenState == .notInFullscreen {
-                    TabSwitcherOverlay(
-                        slots: session.tabSlots,
-                        selectedIndex: tabSwitcher.anchorIndex + tabSwitcher.offset
-                    )
-                    .transition(.opacity.combined(with: .scale(scale: reduceMotion ? 1 : 0.96)))
+                if showsControls && tab.page.fullscreenState == .notInFullscreen {
+                    floatingToolbar
+                        .transition(.opacity.combined(with: .scale(scale: reduceMotion ? 1 : 0.94)))
                 }
             }
             .coordinateSpace(name: "browserViewport")
@@ -220,13 +219,22 @@ struct BrowserView: View {
             .onChange(of: tab.page.fullscreenState) {
                 if tab.page.fullscreenState != .notInFullscreen {
                     resetToolbarHover()
-                    tabSwitcher = nil
+                    tabSlideTask?.cancel()
+                    tabSlide = nil
                     showingTabOverview = false
                 }
             }
             .onChange(of: tab.id) {
                 address = tab.address
                 if showingFindBar { closeFindBar(for: tab) }
+                if tab.isOnStartPage && !showsControls {
+                    animateControls { showsControls = true }
+                }
+            }
+            .onChange(of: tab.isOnStartPage) { _, isStart in
+                if isStart && !showsControls {
+                    animateControls { showsControls = true }
+                }
             }
             .onChange(of: tab.address, initial: true) {
                 if editingTabID != tab.id { address = tab.address }
@@ -258,27 +266,15 @@ struct BrowserView: View {
             .background { BrowserShortcutMonitor(actions: actions).allowsHitTesting(false) }
             .background {
                 TabSwipeMonitor(settings: session.library.tabSwipe,
-                                available: session.tabSlots.count > 1 && tab.page.fullscreenState == .notInFullscreen,
+                                available: tab.page.fullscreenState == .notInFullscreen,
                                 onScrolling: scrollingChanged, onEvent: handleTabSwipe)
                     .accessibilityHidden(true)
             }
             .background {
-                PinchMinimizeMonitor(
-                    enabled: !tab.isOnStartPage && tab.page.fullscreenState == .notInFullscreen && tabSwitcher == nil,
-                    onBegan: {
-                        prewarmPinchSnapshot(for: tab)
-                    },
-                    onProgress: { progress in
-                        if progress == 0 {
-                            pinchSnapshotTask?.cancel()
-                            pinchSnapshot = nil
-                            animateControls { pinchProgress = 0 }
-                        } else {
-                            pinchProgress = progress
-                        }
-                    },
-                    onMinimize: {
-                        minimizeActiveTab()
+                PinchFullscreenMonitor(
+                    enabled: !tab.isOnStartPage && tab.page.fullscreenState == .notInFullscreen,
+                    onToggleFullscreen: {
+                        toggleFullscreenMode()
                     }
                 )
                 .accessibilityHidden(true)
@@ -305,22 +301,101 @@ struct BrowserView: View {
                 ForEach(session.tabs) { candidate in
                     let isLeft = candidate === primaryTab
                     let isRight = candidate === secondaryTab
-                    let isVisible = isLeft || isRight
+                    let isCurrent = isLeft || isRight
+                    let isSlideOutgoing = tabSlide?.outgoingIDs.contains(candidate.id) == true && !isCurrent
+                    let isSlideIncoming = tabSlide?.incomingIDs.contains(candidate.id) == true && isCurrent
+                    let isVisible = isCurrent || isSlideOutgoing
                     let paneWidth = isRight ? rightWidth : (isLeft ? leftWidth : totalWidth)
-                    let paneOffsetX: CGFloat = isRight ? (leftWidth + dividerWidth) : 0
+                    let baseOffsetX: CGFloat = isRight ? (leftWidth + dividerWidth) : 0
+                    let totalHeight = max(2, geometry.size.height)
+                    let slideOffsetX: CGFloat = {
+                        guard let slide = tabSlide, slide.axis == .horizontal else { return 0 }
+                        if isSlideIncoming {
+                            return slide.direction * (1 - slide.progress) * totalWidth
+                        }
+                        if isSlideOutgoing {
+                            return -slide.direction * slide.progress * totalWidth * 0.28
+                        }
+                        return 0
+                    }()
+                    let slideOffsetY: CGFloat = {
+                        guard let slide = tabSlide else { return 0 }
+                        switch slide.axis {
+                        case .horizontal:
+                            return 0
+                        case .vertical:
+                            if isSlideIncoming {
+                                return slide.direction * (1 - slide.progress) * totalHeight
+                            }
+                            if isSlideOutgoing {
+                                return -slide.direction * slide.progress * totalHeight * 0.22
+                            }
+                            return 0
+                        case .verticalDismiss:
+                            if isSlideOutgoing {
+                                return slide.progress * totalHeight
+                            }
+                            if isSlideIncoming {
+                                return -(1 - slide.progress) * totalHeight * 0.22
+                            }
+                            return 0
+                        }
+                    }()
+                    let slideOpacity: Double = {
+                        guard isVisible else { return 0 }
+                        guard let slide = tabSlide else { return 1 }
+                        switch slide.axis {
+                        case .horizontal, .vertical:
+                            if isSlideOutgoing {
+                                return Double(max(0, 1 - slide.progress * 0.34))
+                            }
+                            return 1
+                        case .verticalDismiss:
+                            if isSlideIncoming {
+                                return Double(min(1, 0.66 + slide.progress * 0.34))
+                            }
+                            return 1
+                        }
+                    }()
+                    let slideScale: CGFloat = {
+                        guard let slide = tabSlide else { return 1 }
+                        switch slide.axis {
+                        case .horizontal, .vertical:
+                            return isSlideOutgoing ? 1 - slide.progress * 0.015 : 1
+                        case .verticalDismiss:
+                            return isSlideIncoming ? 0.985 + slide.progress * 0.015 : 1
+                        }
+                    }()
+                    let isTopSlideLayer: Bool = {
+                        guard let slide = tabSlide else { return false }
+                        return slide.axis == .verticalDismiss ? isSlideOutgoing : isSlideIncoming
+                    }()
+                    let paneZIndex: Double = {
+                        if isTopSlideLayer { return 2 }
+                        if isCurrent { return 1 }
+                        if isSlideOutgoing { return 0.5 }
+                        return 0
+                    }()
 
                     splitPane(
                         for: candidate,
-                        isSplit: secondaryTab != nil && isVisible,
+                        isSplit: secondaryTab != nil && isCurrent,
                         isFocused: secondaryTab != nil && session.active === candidate,
                         isVisible: isVisible
                     )
                     .frame(width: paneWidth, height: geometry.size.height)
-                    .offset(x: paneOffsetX)
-                    .opacity(isVisible ? 1 : 0)
-                    .allowsHitTesting(isVisible)
-                    .accessibilityHidden(!isVisible)
-                    .zIndex(isVisible ? 1 : 0)
+                    .scaleEffect(slideScale)
+                    .shadow(
+                        color: .black.opacity(isTopSlideLayer && (tabSlide?.progress ?? 1) < 0.99 ? 0.22 : 0),
+                        radius: 22,
+                        x: tabSlide?.axis == .horizontal ? -(tabSlide?.direction ?? 1) * 6 : 0,
+                        y: tabSlide?.axis == .vertical || tabSlide?.axis == .verticalDismiss ? -6 : 0
+                    )
+                    .offset(x: baseOffsetX + slideOffsetX, y: slideOffsetY)
+                    .opacity(slideOpacity)
+                    .allowsHitTesting(isCurrent)
+                    .accessibilityHidden(!isCurrent)
+                    .zIndex(paneZIndex)
                 }
 
                 if secondaryTab != nil {
@@ -334,7 +409,7 @@ struct BrowserView: View {
     }
 
     private func splitPane(for tab: BrowserTab, isSplit: Bool, isFocused: Bool, isVisible: Bool) -> some View {
-        let showsSky = isVisible && (showsStartPage(for: tab) || pinchProgress > 0)
+        let showsSky = isVisible && showsStartPage(for: tab)
         return pageContent(for: tab, isVisible: isVisible)
             .background {
                 // The sky belongs to the pane. Changing its tab only replaces the page above it.
@@ -412,7 +487,7 @@ struct BrowserView: View {
             return pair.left
         }()
         return ZStack {
-            if isVisible && (showsStartPage || pinchProgress > 0) {
+            if isVisible && showsStartPage {
                 StartPageView(
                     library: session.library,
                     duplicateSplitHost: duplicateSource.map { $0.page.url?.host() ?? $0.displayTitle },
@@ -427,8 +502,6 @@ struct BrowserView: View {
                 .transition(.asymmetric(insertion: .identity, removal: .opacity))
             }
             PageWebView(tab: tab, session: session, collapsible: collapsible, onCollapse: collapseToolbar)
-                .clipShape(.rect(cornerRadius: (isVisible && !reduceMotion) ? pinchProgress * 18 : 0))
-                .scaleEffect((isVisible && !reduceMotion) ? 1 - pinchProgress * 0.14 : 1)
                 .opacity(showsStartPage ? 0 : 1)
                 .allowsHitTesting(isVisible && !showsStartPage && cover == nil)
                 .accessibilityHidden(!isVisible || showsStartPage || cover != nil)
@@ -463,7 +536,7 @@ struct BrowserView: View {
             toggleToolbarExpansion: toggle,
             recenterToolbar: recenterToolbar,
             newTab: openTab,
-            closeTab: { closeActiveOrSwitcherTab(tab) },
+            closeTab: { close(tab) },
             nextTab: session.tabSlots.count > 1 ? { cycleTab(forward: true) } : nil,
             previousTab: session.tabSlots.count > 1 ? { cycleTab(forward: false) } : nil,
             reload: { tab.reloadOrStop() },
@@ -807,14 +880,13 @@ struct BrowserView: View {
                                             Capsule().fill(isActiveSlot ? activeTabTint : .primary.opacity(0.06))
                                         }
                                     }
-                                    .opacity(minimizingFlight?.tabID == tab.id ? 0 : (tearOffTabID == tab.id ? (tearOffDetached ? 0.16 : 0.36) : 1))
+                                    .opacity(tearOffTabID == tab.id ? (tearOffDetached ? 0.16 : 0.36) : 1)
                                     .scaleEffect(tearOffTabID == tab.id ? 0.94 : 1)
                                     .animation(reduceMotion ? nil : .spring(duration: 0.28, bounce: 0.12), value: tearOffTabID == tab.id)
                                     .animation(reduceMotion ? nil : .spring(duration: 0.28, bounce: 0.12), value: tearOffDetached)
                                     .onGeometryChange(for: CGRect.self, of: { $0.frame(in: .named("browserViewport")) }) { frame in
                                         guard !frame.isEmpty else { return }
                                         tabBarFrames[tab.id] = frame
-                                        launchMinimizeFlight(for: tab.id, to: frame)
                                     }
                                     .simultaneousGesture(tabTearOffGesture(for: tab))
                                     .id(slot.id)
@@ -849,7 +921,6 @@ struct BrowserView: View {
                 .onGeometryChange(for: CGRect.self, of: { $0.frame(in: .named("browserViewport")) }) { frame in
                     guard !frame.isEmpty else { return }
                     tabBarFrames[pair.left.id] = frame
-                    launchMinimizeFlight(for: pair.left.id, to: frame)
                 }
 
             Rectangle()
@@ -861,7 +932,6 @@ struct BrowserView: View {
                 .onGeometryChange(for: CGRect.self, of: { $0.frame(in: .named("browserViewport")) }) { frame in
                     guard !frame.isEmpty else { return }
                     tabBarFrames[pair.right.id] = frame
-                    launchMinimizeFlight(for: pair.right.id, to: frame)
                 }
         }
         .frame(height: 28)
@@ -1096,33 +1166,145 @@ struct BrowserView: View {
 
     private func handleTabSwipe(_ event: TabSwipeEvent) {
         if showingTabOverview { showingTabOverview = false }
-        let slots = session.tabSlots
+        flushPendingCloseTab()
         switch event {
-        case .changed(let offset):
-            if tabSwitcher == nil {
-                if session.active.thumbnail == nil { session.active.captureThumbnail() }
-                let anchor = session.activeSlotIndex
-                withAnimation(reduceMotion ? nil : .spring(duration: 0.22, bounce: 0.0)) {
-                    tabSwitcher = TabSwitcherState(anchorIndex: anchor, offset: offset)
-                }
-            } else {
-                tabSwitcher?.offset = offset
+        case .swiped(let direction):
+            let slots = session.tabSlots
+            let outgoingIDs = currentVisibleTabIDs()
+            NSHapticFeedbackManager.defaultPerformer.perform(.alignment, performanceTime: .now)
+
+            if slots.count <= 1 {
+                // Only one tab open: three-finger swipe opens a new tab with the same smooth slide.
+                openTabWithSlide(outgoingIDs: outgoingIDs, axis: .horizontal, direction: CGFloat(direction))
+                return
             }
-        case .committed(let offset):
-            let anchor = tabSwitcher?.anchorIndex ?? session.activeSlotIndex
-            withAnimation(reduceMotion ? nil : .easeOut(duration: 0.14)) {
-                tabSwitcher = nil
-            }
-            guard !slots.isEmpty else { return }
-            let targetIndex = min(max(anchor + offset, 0), slots.count - 1)
+
+            let currentIndex = session.activeSlotIndex
+            let targetIndex = (currentIndex + direction + slots.count) % slots.count
             let targetSlot = slots[targetIndex]
-            if !targetSlot.contains(session.active) {
-                showTabs { session.selectSlot(targetSlot) }
+            guard !targetSlot.contains(session.active) else { return }
+
+            editingTabID = nil
+            requestedAddressFocus = nil
+            session.selectSlot(targetSlot)
+            let incomingIDs = currentVisibleTabIDs()
+            startTabSlide(outgoingIDs: outgoingIDs, incomingIDs: incomingIDs, axis: .horizontal, direction: CGFloat(direction))
+
+        case .openNewTab:
+            let outgoingIDs = currentVisibleTabIDs()
+            NSHapticFeedbackManager.defaultPerformer.perform(.alignment, performanceTime: .now)
+            openTabWithSlide(outgoingIDs: outgoingIDs, axis: .vertical, direction: 1)
+
+        case .closeTab:
+            NSHapticFeedbackManager.defaultPerformer.perform(.alignment, performanceTime: .now)
+            closeActiveTabWithSlideDown()
+        }
+    }
+
+    private func flushPendingCloseTab() {
+        if let pending = pendingCloseTab {
+            pendingCloseTab = nil
+            if session.tabs.contains(where: { $0 === pending }) {
+                session.close(pending)
             }
-        case .cancelled:
-            withAnimation(reduceMotion ? nil : .easeOut(duration: 0.14)) {
-                tabSwitcher = nil
+        }
+    }
+
+    private func closeActiveTabWithSlideDown() {
+        flushPendingCloseTab()
+        let closingTab = session.active
+        guard !reduceMotion,
+              session.tabs.count > 1,
+              session.splitPair == nil,
+              let index = session.tabs.firstIndex(where: { $0 === closingTab }) else {
+            tabSlideTask?.cancel()
+            tabSlide = nil
+            close(closingTab)
+            return
+        }
+
+        let nextTab = session.tabs[index > 0 ? index - 1 : 1]
+        editingTabID = nil
+        requestedAddressFocus = nil
+        pendingCloseTab = closingTab
+        session.select(nextTab)
+
+        let transition = TabSlideTransition(
+            outgoingIDs: [closingTab.id],
+            incomingIDs: [nextTab.id],
+            axis: .verticalDismiss,
+            direction: 1,
+            progress: 0
+        )
+        tabSlideTask?.cancel()
+        tabSlide = transition
+        let transitionID = transition.id
+        tabSlideTask = Task { @MainActor in
+            await Task.yield()
+            guard !Task.isCancelled, tabSlide?.id == transitionID else { return }
+            withAnimation(.spring(duration: 0.36, bounce: 0.0)) {
+                tabSlide?.progress = 1
             }
+            try? await Task.sleep(for: .milliseconds(380))
+            guard !Task.isCancelled, tabSlide?.id == transitionID else { return }
+            tabSlide = nil
+            if let pending = pendingCloseTab, pending === closingTab {
+                pendingCloseTab = nil
+                animateControls { session.close(pending) }
+            }
+        }
+    }
+
+    private func openTabWithSlide(outgoingIDs: Set<UUID>, axis: TabSlideTransition.Axis, direction: CGFloat) {
+        editingTabID = nil
+        requestedAddressFocus = nil
+        session.newTab()
+        let incomingIDs = currentVisibleTabIDs()
+        requestedAddressFocus = AddressFocusRequest(tabID: session.active.id, selectAll: false)
+        animateControls {
+            showsControls = true
+            toolbarExpanded = true
+        }
+        startTabSlide(outgoingIDs: outgoingIDs, incomingIDs: incomingIDs, axis: axis, direction: direction)
+    }
+
+    private func currentVisibleTabIDs() -> Set<UUID> {
+        if let pair = session.splitPair {
+            return [pair.left.id, pair.right.id]
+        }
+        return [session.active.id]
+    }
+
+    private func startTabSlide(
+        outgoingIDs: Set<UUID>,
+        incomingIDs: Set<UUID>,
+        axis: TabSlideTransition.Axis,
+        direction: CGFloat
+    ) {
+        flushPendingCloseTab()
+        tabSlideTask?.cancel()
+        guard !reduceMotion, !outgoingIDs.isDisjoint(with: Set(session.tabs.map(\.id))) else {
+            tabSlide = nil
+            return
+        }
+        let transition = TabSlideTransition(
+            outgoingIDs: outgoingIDs,
+            incomingIDs: incomingIDs,
+            axis: axis,
+            direction: direction,
+            progress: 0
+        )
+        tabSlide = transition
+        let transitionID = transition.id
+        tabSlideTask = Task { @MainActor in
+            await Task.yield()
+            guard !Task.isCancelled, tabSlide?.id == transitionID else { return }
+            withAnimation(.spring(duration: 0.36, bounce: 0.0)) {
+                tabSlide?.progress = 1
+            }
+            try? await Task.sleep(for: .milliseconds(390))
+            guard !Task.isCancelled, tabSlide?.id == transitionID else { return }
+            tabSlide = nil
         }
     }
 
@@ -1216,29 +1398,6 @@ struct BrowserView: View {
         animateControls { session.close(tab) }
     }
 
-    private func closeActiveOrSwitcherTab(_ activeTab: BrowserTab) {
-        guard let switcher = tabSwitcher else {
-            close(activeTab)
-            return
-        }
-        let slots = session.tabSlots
-        guard !slots.isEmpty else { return }
-        let selectedIndex = min(max(switcher.anchorIndex + switcher.offset, 0), slots.count - 1)
-        let targetSlot = slots[selectedIndex]
-        switch targetSlot {
-        case .single(let tab):
-            animateControls { session.close(tab) }
-        case .split(let pair):
-            closeSplitGroup(pair)
-        }
-        let remainingSlots = session.tabSlots.count
-        if remainingSlots <= 1 {
-            tabSwitcher = nil
-        } else if selectedIndex >= remainingSlots {
-            tabSwitcher?.anchorIndex = max(0, switcher.anchorIndex - 1)
-        }
-    }
-
     private func closeSplitGroup(_ pair: SplitViewPair) {
         if session.tabs.count <= 2 {
             pair.left.close()
@@ -1249,95 +1408,22 @@ struct BrowserView: View {
         session.closeSplitGroup(pair)
     }
 
-    private func prewarmPinchSnapshot(for tab: BrowserTab) {
-        pinchSnapshotTask?.cancel()
-        pinchSnapshot = nil
-        guard !reduceMotion, viewportSize.width > 0, viewportSize.height > 0 else { return }
-        let size = viewportSize
-        let representation = WebPage.ExportedContentConfiguration.image(
-            region: .rect(CGRect(origin: .zero, size: size)),
-            snapshotWidth: min(640, size.width),
-            afterScreenUpdates: false
-        )
-        pinchSnapshotTask = Task {
-            guard let data = try? await tab.page.exported(as: representation),
-                  !Task.isCancelled,
-                  let image = PlatformImage.fromData(data) else { return }
-            pinchSnapshot = image
-        }
-    }
-
-    private func minimizeActiveTab() {
-        let target = session.active
-        guard !target.isOnStartPage else { return }
-        minimizeTask?.cancel()
-        pinchSnapshotTask?.cancel()
-
-        let snapshot = pinchSnapshot ?? target.thumbnail
-        pinchSnapshot = nil
-
-        guard !reduceMotion, viewportSize.width > 0, viewportSize.height > 0 else {
-            pinchProgress = 0
-            showTabs {
-                session.minimizeToTabBar(target)
-                requestedAddressFocus = AddressFocusRequest(tabID: session.active.id, selectAll: true)
+    private func toggleFullscreenMode() {
+        guard !session.active.isOnStartPage else { return }
+        NSHapticFeedbackManager.defaultPerformer.perform(.alignment, performanceTime: .now)
+        if showsControls {
+            editingTabID = nil
+            requestedAddressFocus = nil
+            resetToolbarHover()
+            animateControls {
+                showingTabOverview = false
+                showingFindBar = false
+                toolbarExpanded = false
+                showsControls = false
             }
-            return
-        }
-
-        let size = viewportSize
-        let startScale = max(0.78, 1 - pinchProgress * 0.14)
-        let startRect = CGRect(
-            x: (size.width * (1 - startScale)) / 2,
-            y: (size.height * (1 - startScale)) / 2,
-            width: size.width * startScale,
-            height: size.height * startScale
-        )
-        let startRadius = max(14, pinchProgress * 18)
-
-        // Synchronous 0ms handoff: mount the flying card at the exact pinched scale
-        // on the same frame we switch to Start Page and focus the URL bar.
-        minimizingFlight = MinimizingTabFlight(
-            tabID: target.id,
-            title: target.displayTitle,
-            image: snapshot,
-            startRect: startRect,
-            startCornerRadius: startRadius,
-            tileCornerRadius: 14
-        )
-        pinchProgress = 0
-        session.minimizeToTabBar(target)
-        requestedAddressFocus = AddressFocusRequest(tabID: session.active.id, selectAll: true)
-        animateControls {
-            showsControls = true
-            toolbarExpanded = true
-        }
-
-        minimizeTask = Task {
-            await Task.yield()
-            if let frame = tabBarFrames[target.id] {
-                launchMinimizeFlight(for: target.id, to: frame)
-            }
-            try? await Task.sleep(for: .milliseconds(650))
-            guard !Task.isCancelled else { return }
-            if minimizingFlight?.tabID == target.id {
-                minimizingFlight = nil
-            }
-        }
-    }
-
-    private func launchMinimizeFlight(for tabID: UUID, to frame: CGRect) {
-        guard let flight = minimizingFlight, flight.tabID == tabID, !flight.landed else { return }
-        withAnimation(.spring(duration: 0.42, bounce: 0.12)) {
-            minimizingFlight?.targetRect = frame
-            minimizingFlight?.landed = true
-        }
-        minimizeTask?.cancel()
-        minimizeTask = Task {
-            try? await Task.sleep(for: .milliseconds(460))
-            guard !Task.isCancelled else { return }
-            if minimizingFlight?.tabID == tabID {
-                minimizingFlight = nil
+        } else {
+            animateControls {
+                showsControls = true
             }
         }
     }
