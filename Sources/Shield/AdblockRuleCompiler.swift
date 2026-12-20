@@ -186,6 +186,14 @@ enum AdblockRuleCompiler {
             ])
         }
 
+        // Preserve X.com SPA bootstrap endpoints that EasyPrivacy blocks and can stall initial page loads.
+        finalRules.append([
+            "trigger": [
+                "url-filter": "^https?://([a-z0-9-]+\\.)*x\\.com/(i/api/)?1\\.1/graphql/(app_context|user_flow)\\.json"
+            ],
+            "action": ["type": "ignore-previous-rules"]
+        ])
+
         // Add per-domain allowlist bypass rule at the very end so paused sites bypass all blocking.
         if !normalizedPaused.isEmpty {
             let allowRule: [String: Any] = [

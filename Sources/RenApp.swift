@@ -4,6 +4,7 @@ import SwiftUI
 @main
 struct RenApp: App {
     @State private var library = BrowserLibrary()
+    @State private var emptyWindowSwipeMonitor = AppEmptyWindowSwipeMonitor()
     @FocusedValue(\.browserActions) private var actions
     @Environment(\.openWindow) private var openWindow
 
@@ -11,7 +12,16 @@ struct RenApp: App {
         WindowGroup("Ren", id: "browser") {
             BrowserView(library: library)
                 .preferredColorScheme(library.appearance.colorScheme)
-                .onAppear { NSApp?.appearance = library.appearance.nsAppearance }
+                .onAppear {
+                    NSApp?.appearance = library.appearance.nsAppearance
+                    emptyWindowSwipeMonitor.configure(
+                        settings: { library.tabSwipe },
+                        onOpenNewWindow: {
+                            openWindow(id: "browser")
+                            NSApp.activate(ignoringOtherApps: true)
+                        }
+                    )
+                }
         }
         .windowStyle(.hiddenTitleBar)
         .defaultSize(width: 1100, height: 760)

@@ -361,7 +361,8 @@ enum WebPerformanceBoost {
 
             const looksLikeNagModal = el => {
                 if (!(el instanceof Element)) return false;
-                if (el.querySelector('input[type="password"]')) return false;
+                if (el.id === 'react-root' || el.id === 'root' || el.id === 'app' || el.id === '__next') return false;
+                if (el.querySelector('input[type="password"], main, article, nav, [role="main"]')) return false;
                 const style = getComputedStyle(el);
                 if (style.display === 'none' || style.visibility === 'hidden') return false;
                 const isOverlay = style.position === 'fixed' || style.position === 'sticky' ||
@@ -369,22 +370,32 @@ enum WebPerformanceBoost {
                 if (!isOverlay) return false;
                 const rect = el.getBoundingClientRect();
                 if (rect.width < 180 || rect.height < 60) return false;
+                if (rect.height > window.innerHeight * 0.85 && rect.width > window.innerWidth * 0.85 &&
+                    el.getAttribute('role') !== 'dialog' && el.getAttribute('aria-modal') !== 'true') return false;
                 const text = (el.innerText || '').slice(0, 1200);
                 return cookieOrDonatePattern.test(text);
+            };
+
+            const hideElement = el => {
+                // Hide with CSS instead of el.remove() so React/Next/Vue SPAs (e.g. X.com)
+                // never crash during reconciliation with NotFoundError.
+                if (el instanceof HTMLElement) {
+                    el.style.setProperty('display', 'none', 'important');
+                }
             };
 
             const sweep = () => {
                 let removed = false;
                 document.querySelectorAll(knownSelectors).forEach(el => {
-                    if (el.querySelector && el.querySelector('input[type="password"]')) return;
-                    el.remove();
+                    if (el.querySelector && el.querySelector('input[type="password"], main, article, nav, [role="main"]')) return;
+                    hideElement(el);
                     removed = true;
                 });
                 const candidates = document.querySelectorAll('[role="dialog"], [aria-modal="true"], aside, div, section');
                 for (let i = 0; i < candidates.length && i < 250; i++) {
                     const el = candidates[i];
                     if (looksLikeNagModal(el)) {
-                        el.remove();
+                        hideElement(el);
                         removed = true;
                     }
                 }

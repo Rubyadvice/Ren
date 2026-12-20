@@ -296,3 +296,78 @@ struct TabSwipeMonitor: NSViewRepresentable {
         }
     }
 }
+
+/// Listens for a three-finger upward swipe when Ren is the active application
+/// with zero open browser windows, opening a new browser window (new tab).
+@MainActor
+final class AppEmptyWindowSwipeMonitor {
+    private var localMonitor: Any?
+    private var globalMonitor: Any?
+    private var swipe = TrackpadTabSwipe()
+    private var settingsProvider: (() -> TabSwipeSettings)?
+    private var onOpenNewWindow: (() -> Void)?
+
+    func configure(
+        settings: @escaping () -> TabSwipeSettings,
+        onOpenNewWindow: @escaping () -> Void
+    ) {
+        self.settingsProvider = settings
+        self.onOpenNewWindow = onOpenNewWindow
+        installIfNeeded()
+    }
+
+    private func installIfNeeded() {
+        guard localMonitor == nil, globalMonitor == nil else { return }
+        localMonitor = NSEvent.addLocalMonitorForEvents(matching: .gesture) { [weak self] event in
+            self?.handleGesture(event)
+            return event
+        }
+        globalMonitor = NSEvent.addGlobalMonitorForEvents(matching: .gesture) { [weak self] event in
+            Task { @MainActor [weak self] in
+                self?.handleGesture(event)
+            }
+        }
+    }
+
+    private func hasVisibleBrowserWindow() -> Bool {
+        NSApp.windows.contains { window in
+            window.isVisible
+                && !(window is NSPanel)
+                && window.styleMask.contains(.titled)
+                && window.frame.width >= 400
+                && window.frame.height >= 300
+        }
+    }
+
+    private func handleGesture(_ event: NSEvent) {
+        guard NSApp.isActive,
+              let settings = settingsProvider?(),
+              settings.enabled,
+              !hasVisibleBrowserWindow() else {
+            swipe.reset()
+            return
+        }
+
+        let touches = event.allTouches().filter { $0.type == .indirect && !$0.isResting }
+        if touches.contains(where: { $0.phase.contains(.cancelled) }) {
+            swipe.reset()
+            return
+        }
+        let active = touches.filter { !$0.phase.intersection(.touching).isEmpty }
+        if active.count < 3 && !swipe.hasCandidate { return }
+
+        let points = active.reduce(into: [AnyHashable: CGPoint]()) { points, touch in
+            guard let identity = touch.identity as? AnyHashable else { return }
+            points[identity] = CGPoint(
+                x: touch.normalizedPosition.x * touch.deviceSize.width,
+                y: touch.normalizedPosition.y * touch.deviceSize.height
+            )
+        }
+        let ended = touches.contains { $0.phase.contains(.ended) }
+        if case .openNewTab = swipe.update(points, ended: ended, settings: settings) {
+            swipe.reset()
+            NSHapticFeedbackManager.defaultPerformer.perform(.alignment, performanceTime: .now)
+            onOpenNewWindow?()
+        }
+    }
+}

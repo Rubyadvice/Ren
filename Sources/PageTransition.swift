@@ -143,15 +143,13 @@ final class PageTransition: WebPage.NavigationDeciding {
         commitTimeout = nil
         reveal?.cancel()
         guard awaitingPresentation else { return }
-        #if os(iOS)
-        // Feeds can paginate and keep loading media indefinitely. Once the
-        // document commits, limit how long the previous page can cover it.
+        // Feeds and SPAs (like X.com) can paginate or keep streaming media indefinitely.
+        // Once the document commits, limit how long the previous page/Start Page can cover it.
         commitTimeout = Task { [weak self] in
             try? await Task.sleep(for: .seconds(3))
             guard !Task.isCancelled else { return }
             self?.clear()
         }
-        #endif
         reveal = Task { [weak self] in
             try? await Task.sleep(for: .seconds(1.25))
             while !Task.isCancelled {
