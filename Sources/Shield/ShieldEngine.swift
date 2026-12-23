@@ -79,7 +79,15 @@ final class ShieldEngine {
             }
 
             // 2. Load serialized snapshot from disk off the main thread.
-            let cached = await updater.loadCachedSnapshot()
+            var cached = await updater.loadCachedSnapshot()
+            if cached != nil, activeRuleList == nil {
+                // WebKit has no compiled copy: rebuild from the saved source, or from the lists.
+                if let json = await updater.loadRuleListJSON() {
+                    cached?.contentRuleListJSON = json
+                } else {
+                    cached = nil
+                }
+            }
             if let cached {
                 applySnapshotMetadata(cached)
                 coldStartMilliseconds = max(1, Int(((CFAbsoluteTimeGetCurrent() - start) * 1000).rounded()))
@@ -91,7 +99,9 @@ final class ShieldEngine {
                 let baseline = await updater.compileFromLocalCache(
                     sources: filterLists,
                     customRules: customRules,
-                    pausedDomains: pausedDomains
+                    pausedDomains: pausedDomains,
+                    whitelistedMediaSelectors: whitelistedMediaSelectors,
+                    whitelistedMediaHosts: whitelistedMediaHosts
                 )
                 applySnapshotMetadata(baseline)
                 await compileIntoWebKit(baseline)
@@ -244,10 +254,12 @@ final class ShieldEngine {
 
     func classifyBlockedHost(_ rawHost: String) -> ShieldBlockCategory {
         let host = rawHost.lowercased()
-        if trackerDomainSet.contains(where: { host == $0 || host.hasSuffix("." + $0) }) {
-            return .tracker
+        var candidate = host[...]
+        while true {
+            if trackerDomainSet.contains(String(candidate)) { return .tracker }
+            guard let dot = candidate.firstIndex(of: ".") else { return .ad }
+            candidate = candidate[candidate.index(after: dot)...]
         }
-        return .ad
     }
 
     /// Script injected into `ShieldEngine.world` to apply cosmetic CSS cleanly and report blocked requests.
@@ -272,7 +284,8 @@ final class ShieldEngine {
             style.id = id;
             (document.head || document.documentElement).appendChild(style);
         }
-        style.textContent = css;
+        // Runs at commit and again when loading finishes. Rewriting the same text restyles the page.
+        if (style.textContent !== css) style.textContent = css;
         return 1;
         """
 
@@ -486,10 +499,32 @@ final class ShieldEngine {
 
     private func applySnapshotMetadata(_ newSnapshot: CompiledFilterSnapshot) {
         snapshot = newSnapshot
+        // WebKit has its own compiled copy; don't keep over 10 MB of source in memory.
+        snapshot?.contentRuleListJSON = ""
         compiledRuleCount = newSnapshot.networkRuleCount
         lastUpdatedAt = newSnapshot.compiledAt
         trackerDomainSet = Set(newSnapshot.trackerDomains)
         adDomainSet = Set(newSnapshot.adDomains)
+    }
+
+    @ObservationIgnored private var strictRules: (generation: Int, list: WKContentRuleList)?
+
+    /// Every built-in list, without the sites and media the user has allowed in
+    /// regular tabs. NightVision uses this whether or not Shield is on there.
+    func strictRuleList() async -> WKContentRuleList? {
+        startIfNeeded()
+        let generation = ruleGeneration
+        if let strictRules, strictRules.generation == generation { return strictRules.list }
+        var sources = filterLists
+        for index in sources.indices where sources[index].isBuiltIn { sources[index].enabled = true }
+        let snapshot = await updater.compileFromLocalCache(
+            sources: sources, customRules: customRules, pausedDomains: [], persist: false
+        )
+        guard let list = try? await WKContentRuleListStore.default()?.compileContentRuleList(
+            forIdentifier: "RenShieldStrict-v1", encodedContentRuleList: snapshot.contentRuleListJSON
+        ) else { return strictRules?.list }
+        strictRules = (generation, list)
+        return list
     }
 
     private func compileIntoWebKit(_ snapshot: CompiledFilterSnapshot) async {

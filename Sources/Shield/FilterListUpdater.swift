@@ -6,6 +6,7 @@ actor FilterListUpdater {
     private let cacheDirectory: URL
     private let listsDirectory: URL
     private let snapshotURL: URL
+    private let ruleListURL: URL
     private let refreshInterval: TimeInterval = 24 * 60 * 60 // 24 hours
 
     init() {
@@ -13,6 +14,7 @@ actor FilterListUpdater {
         cacheDirectory = base
         listsDirectory = base.appending(path: "lists")
         snapshotURL = base.appending(path: "snapshot.plist")
+        ruleListURL = base.appending(path: "rules.json")
     }
 
     func loadCachedSnapshot() -> CompiledFilterSnapshot? {
@@ -24,12 +26,21 @@ actor FilterListUpdater {
         return snapshot
     }
 
+    /// The rule list source, kept apart from the snapshot because it is over 10 MB and launch only
+    /// needs it when WebKit has lost its compiled copy.
+    func loadRuleListJSON() -> String? {
+        try? String(contentsOf: ruleListURL, encoding: .utf8)
+    }
+
     func saveSnapshot(_ snapshot: CompiledFilterSnapshot) {
         do {
             try FileManager.default.createDirectory(at: cacheDirectory, withIntermediateDirectories: true)
             let encoder = PropertyListEncoder()
             encoder.outputFormat = .binary
-            let data = try encoder.encode(snapshot)
+            try Data(snapshot.contentRuleListJSON.utf8).write(to: ruleListURL, options: .atomic)
+            var metadata = snapshot
+            metadata.contentRuleListJSON = ""
+            let data = try encoder.encode(metadata)
             try data.write(to: snapshotURL, options: .atomic)
         } catch {
             // Non-fatal: next cold start will recompile from cached lists or baseline.
@@ -42,7 +53,8 @@ actor FilterListUpdater {
         customRules: String,
         pausedDomains: Set<String>,
         whitelistedMediaSelectors: Set<String> = [],
-        whitelistedMediaHosts: Set<String> = []
+        whitelistedMediaHosts: Set<String> = [],
+        persist: Bool = true
     ) -> CompiledFilterSnapshot {
         var rawInputs: [(text: String, category: ShieldBlockCategory)] = []
         for source in sources where source.enabled {
@@ -58,7 +70,7 @@ actor FilterListUpdater {
             whitelistedMediaSelectors: whitelistedMediaSelectors,
             whitelistedMediaHosts: whitelistedMediaHosts
         )
-        saveSnapshot(output.snapshot)
+        if persist { saveSnapshot(output.snapshot) }
         return output.snapshot
     }
 

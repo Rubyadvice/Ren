@@ -84,6 +84,8 @@ targets:
         group: Shared
       - path: ../Sources/ReaderAndFind.swift
         group: Shared
+      - path: ../Sources/BirdRenderView.swift
+        group: Shared
       - path: ../Sources/RenBirdCompanion.swift
         group: Shared
       - path: ../Sources/ShadowShield.swift

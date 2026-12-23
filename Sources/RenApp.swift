@@ -35,6 +35,10 @@ struct RenApp: App {
                     }
                 }
                 .keyboardShortcut("t")
+                Button("New NightVision Window") {
+                    openWindow(id: "nightvision")
+                }
+                .keyboardShortcut("n", modifiers: [.command, .shift])
             }
             CommandGroup(replacing: .saveItem) {
                 Button(actions == nil ? "Close Window" : "Close Tab") {
@@ -84,6 +88,7 @@ struct RenApp: App {
                     .keyboardShortcut("r", modifiers: [.command, .shift])
                     .disabled(actions?.toggleReaderMode == nil)
                 Button("Open Start Page") { actions?.openStartPage() }
+                    .keyboardShortcut("h")
                     .disabled(actions == nil)
                 Divider()
                 Button("Next Tab") { actions?.nextTab?() }
@@ -106,6 +111,12 @@ struct RenApp: App {
         }
         .windowStyle(.hiddenTitleBar)
         .defaultSize(width: 1100, height: 760)
+        WindowGroup("NightVision", id: "nightvision") {
+            NightVisionView(library: library)
+        }
+        .windowStyle(.hiddenTitleBar)
+        .defaultSize(width: 1120, height: 760)
+        .restorationBehavior(.disabled)
         Settings {
             BrowserSettingsView(library: library)
                 .preferredColorScheme(library.appearance.colorScheme)

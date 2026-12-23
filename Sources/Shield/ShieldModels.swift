@@ -59,14 +59,15 @@ struct FilterListSource: Identifiable, Codable, Equatable, Sendable {
 struct CompiledFilterSnapshot: Codable, Sendable {
     let version: Int
     let compiledAt: Date
-    let contentRuleListJSON: String
+    /// Empty in a snapshot read back from disk; see `FilterListUpdater.loadRuleListJSON()`.
+    var contentRuleListJSON: String
     let networkRuleCount: Int
     let globalCosmeticSelectors: [String]
     let domainCosmeticSelectors: [String: [String]]
     let trackerDomains: [String]
     let adDomains: [String]
 
-    static let currentVersion = 5
+    static let currentVersion = 8
 }
 
 struct BlockedEvent: Identifiable, Equatable, Sendable {

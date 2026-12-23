@@ -8,18 +8,29 @@ struct WebViewTuning: NSViewRepresentable {
     let zoomPercent: Int
     let isStartPage: Bool
     var highRefreshRate: Bool = false
+    /// The tab's script controller. Every loaded tab's web view shares one container, so the
+    /// nearest WKWebView can belong to another tab; this picks the right one.
+    let contentController: WKUserContentController
+    let isVisible: Bool
 
     func makeNSView(context: Context) -> BridgeView { BridgeView() }
 
     func updateNSView(_ view: BridgeView, context: Context) {
         view.targetZoom = isStartPage ? 1.0 : CGFloat(zoomPercent) / 100.0
         view.highRefreshRate = highRefreshRate
+        view.contentController = contentController
+        view.isPageVisible = isVisible
         view.applyIfReady()
     }
 
     final class BridgeView: NSView {
         var targetZoom: CGFloat = 1.0
         var highRefreshRate = false
+        var isPageVisible = true
+        weak var contentController: WKUserContentController? {
+            didSet { if contentController !== oldValue { webView = nil } }
+        }
+        private var pendingHide: DispatchWorkItem?
         private var appliedHighRefreshRate: Bool?
         private weak var webView: WKWebView? {
             didSet { if webView !== oldValue { appliedHighRefreshRate = nil } }
@@ -66,22 +77,39 @@ struct WebViewTuning: NSViewRepresentable {
                 appliedHighRefreshRate = highRefreshRate
                 HighRefreshRate.apply(highRefreshRate, to: wk.configuration.preferences)
             }
+            applyVisibility(to: wk)
+        }
+
+        /// Tabs behind the current one stay mounted at zero opacity, which WebKit still counts as
+        /// on screen: they kept rendering every frame. Hiding the view makes the page a normal
+        /// background tab (animation frames stop, timers slow down, sound keeps playing).
+        private func applyVisibility(to wk: WKWebView) {
+            if isPageVisible {
+                pendingHide?.cancel()
+                pendingHide = nil
+                if wk.isHidden { wk.isHidden = false }
+                return
+            }
+            guard !wk.isHidden, pendingHide == nil else { return }
+            // Leave time for the tab animation and the outgoing tab's preview.
+            let hide = DispatchWorkItem { [weak self, weak wk] in
+                guard let self else { return }
+                pendingHide = nil
+                guard !isPageVisible, let wk, wk.fullscreenState == .notInFullscreen else { return }
+                wk.isHidden = true
+            }
+            pendingHide = hide
+            DispatchQueue.main.asyncAfter(deadline: .now() + .milliseconds(800), execute: hide)
         }
 
         private func locateWebView() -> WKWebView? {
-            var ancestor: NSView? = superview
-            for _ in 0..<6 {
-                guard let current = ancestor else { break }
-                if let found = findDescendantWebView(in: current) {
-                    return found
-                }
-                ancestor = current.superview
-            }
-            return nil
+            window?.contentView.flatMap(findDescendantWebView)
         }
 
         private func findDescendantWebView(in view: NSView) -> WKWebView? {
-            if let wk = view as? WKWebView { return wk }
+            if let wk = view as? WKWebView {
+                return wk.configuration.userContentController === contentController ? wk : nil
+            }
             for sub in view.subviews {
                 if let found = findDescendantWebView(in: sub) { return found }
             }

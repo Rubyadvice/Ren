@@ -47,7 +47,7 @@ cp -X "$project/RenBird/Sources/RenBird/Resources/RenBird.usdz" \
       "$project/RenBird/Sources/RenBird/Resources/macosx.metallib" "$contents/Resources/"
 
 xcrun swiftc \
-    -swift-version 6 -O -target "$(uname -m)-apple-macos26.0" \
+    -swift-version 6 -O -j "$(sysctl -n hw.ncpu)" -target "$(uname -m)-apple-macos26.0" \
     -module-cache-path "$staging/swift-cache" \
     "$staging"/Sources/*.swift -o "$contents/MacOS/Ren"
 /usr/bin/codesign --force --sign - "$app"

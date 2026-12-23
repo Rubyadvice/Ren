@@ -51,6 +51,7 @@ struct BrowserShortcutMonitor: NSViewRepresentable {
                 case "e": action = actions.nextTab
                 case "f": action = actions.findInPage
                 case "g": action = actions.findNext
+                case "h": action = actions.openStartPage
                 case "=", "+": action = actions.zoomIn
                 case "-": action = actions.zoomOut
                 case "0": action = actions.resetZoom

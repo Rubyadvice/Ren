@@ -4,7 +4,9 @@ import Foundation
 /// plus domain-indexed cosmetic CSS selectors. Malformed or unsupported rules are skipped safely.
 enum AdblockRuleCompiler {
     /// WebKit enforces a hard limit of 150,000 rules per content rule list; keep a safe headroom.
-    private static let maxWebKitRules = 45_000
+    /// The built-in lists hold about 120,000 network rules. A lower cap silently dropped every
+    /// list after EasyList, including all of EasyPrivacy's trackers.
+    private static let maxWebKitRules = 140_000
     private static let maxGlobalCosmeticSelectors = 350
 
     struct CompilationOutput: Sendable {
@@ -103,10 +105,11 @@ enum AdblockRuleCompiler {
         ])
 
         var allInputs = [(text: bundledBaselineRules, category: ShieldBlockCategory.ad)]
-        allInputs.append(contentsOf: sources)
+        // The user's own rules come before the lists, so the rule cap can never drop them.
         if !customRules.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
             allInputs.append((text: customRules, category: .ad))
         }
+        allInputs.append(contentsOf: sources)
 
         for input in allInputs {
             input.text.enumerateLines { rawLine, stop in
@@ -187,12 +190,15 @@ enum AdblockRuleCompiler {
         }
 
         // Preserve X.com SPA bootstrap endpoints that EasyPrivacy blocks and can stall initial page loads.
-        finalRules.append([
-            "trigger": [
-                "url-filter": "^https?://([a-z0-9-]+\\.)*x\\.com/(i/api/)?1\\.1/graphql/(app_context|user_flow)\\.json"
-            ],
-            "action": ["type": "ignore-previous-rules"]
-        ])
+        // WebKit rejects a whole list over one filter containing "|", so each endpoint gets its own rule.
+        for endpoint in ["app_context", "user_flow"] {
+            finalRules.append([
+                "trigger": [
+                    "url-filter": "^https?://([a-z0-9-]+\\.)*x\\.com/(i/api/)?1\\.1/graphql/\(endpoint)\\.json"
+                ],
+                "action": ["type": "ignore-previous-rules"]
+            ])
+        }
 
         // Add per-domain allowlist bypass rule at the very end so paused sites bypass all blocking.
         if !normalizedPaused.isEmpty {
@@ -256,7 +262,11 @@ enum AdblockRuleCompiler {
         var resourceTypes: [String] = []
         var ifDomains: [String] = []
         var unlessDomains: [String] = []
+        var excludedResourceTypes = Set<String>()
+        var isDomainScoped = false
 
+        // An option that can't be expressed drops the rule. Ignoring it would widen the rule: a
+        // "$generichide" exception, for one, would allow every request to that host.
         if let optionsPart {
             for rawOpt in optionsPart.split(separator: ",") {
                 let opt = rawOpt.trimmingCharacters(in: .whitespaces).lowercased()
@@ -265,25 +275,16 @@ enum AdblockRuleCompiler {
                     loadTypes = ["third-party"]
                 case "~third-party", "first-party", "1p":
                     loadTypes = ["first-party"]
-                case "script":
-                    resourceTypes.append("script")
-                case "image":
-                    resourceTypes.append("image")
-                case "stylesheet":
-                    resourceTypes.append("style-sheet")
-                case "xmlhttprequest", "xhr", "fetch":
-                    resourceTypes.append("raw")
-                case "subdocument", "frame":
-                    resourceTypes.append("document")
-                case "font":
-                    resourceTypes.append("font")
-                case "media":
-                    resourceTypes.append("media")
-                case "popup", "csp", "redirect", "important", "match-case", "badfilter", "generichide", "elemhide", "document":
-                    if opt == "badfilter" || opt == "csp" || opt == "popup" { return nil }
+                case "important", "match-case", "document", "doc", "all":
+                    break
                 default:
-                    if opt.hasPrefix("domain=") {
-                        let domains = opt.dropFirst("domain=".count).split(separator: "|")
+                    if let type = webKitResourceType(opt) {
+                        resourceTypes.append(type)
+                    } else if opt.hasPrefix("~"), let type = webKitResourceType(String(opt.dropFirst())) {
+                        excludedResourceTypes.insert(type)
+                    } else if opt.hasPrefix("domain=") || opt.hasPrefix("from=") {
+                        let domains = opt.drop { $0 != "=" }.dropFirst().split(separator: "|")
+                        if domains.contains(where: { !$0.hasPrefix("~") }) { isDomainScoped = true }
                         for d in domains {
                             let str = String(d)
                             guard isASCIIHost(str.hasPrefix("~") ? String(str.dropFirst()) : str) else { continue }
@@ -293,12 +294,17 @@ enum AdblockRuleCompiler {
                                 ifDomains.append("*" + str)
                             }
                         }
-                    } else if opt.hasPrefix("redirect=") || opt.hasPrefix("removeparam=") {
-                        // Unsupported modifier in WKContentRuleList
+                    } else {
                         return nil
                     }
                 }
             }
+        }
+
+        // Every listed site was unusable (e.g. "google.*"), so the rule would apply everywhere.
+        if isDomainScoped && ifDomains.isEmpty { return nil }
+        if resourceTypes.isEmpty && !excludedResourceTypes.isEmpty {
+            resourceTypes = allSubresourceTypes.filter { !excludedResourceTypes.contains($0) }
         }
 
         // Convert ABP pattern to WebKit-safe ASCII regex
@@ -311,15 +317,15 @@ enum AdblockRuleCompiler {
             }
         }) else { return nil }
 
-        let dedupeKey = "\(isException ? "E" : "B")|\(regex)|\(loadTypes.joined())|\(resourceTypes.joined())|\(ifDomains.joined())"
+        let dedupeKey = "\(isException ? "E" : "B")|\(regex)|\(loadTypes.joined())|\(resourceTypes.joined())|\(ifDomains.joined())|\(unlessDomains.joined())"
         guard seenPatterns.insert(dedupeKey).inserted else { return nil }
 
         var trigger: [String: Any] = ["url-filter": regex]
         if !loadTypes.isEmpty { trigger["load-type"] = loadTypes }
         if !resourceTypes.isEmpty { trigger["resource-type"] = Array(Set(resourceTypes)).sorted() }
-        if !ifDomains.isEmpty && unlessDomains.isEmpty {
+        if !ifDomains.isEmpty {
             trigger["if-domain"] = ifDomains
-        } else if !unlessDomains.isEmpty && ifDomains.isEmpty {
+        } else if !unlessDomains.isEmpty {
             trigger["unless-domain"] = unlessDomains
         }
 
@@ -327,6 +333,20 @@ enum AdblockRuleCompiler {
             "trigger": trigger,
             "action": ["type": isException ? "ignore-previous-rules" : "block"]
         ]
+    }
+
+    private static let allSubresourceTypes = [
+        "document", "font", "image", "media", "ping", "raw", "script", "style-sheet", "websocket"
+    ]
+
+    private static func webKitResourceType(_ option: String) -> String? {
+        switch option {
+        case "script", "image", "font", "media", "ping", "websocket": option
+        case "stylesheet", "css": "style-sheet"
+        case "xmlhttprequest", "xhr", "fetch": "raw"
+        case "subdocument", "frame": "document"
+        default: nil
+        }
     }
 
     private static func abpPatternToWebKitRegex(_ pattern: String, extractedHost: (String) -> Void) -> String? {

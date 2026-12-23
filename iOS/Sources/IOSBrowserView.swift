@@ -143,8 +143,32 @@ private enum SiteBottomToolbarDetector {
     }
 }
 
+/// Owns the window's session. SwiftUI runs a view's initializer on every parent update, and
+/// `State(initialValue:)` evaluates its argument each time, so building the session there made
+/// (and discarded) a tab with its own WebPage per update. This creates it once, on first use.
 struct IOSBrowserView: View {
-    @State private var session: BrowserSession
+    let library: BrowserLibrary
+    @State private var owner = SessionOwner()
+
+    var body: some View {
+        IOSBrowserWindowView(session: owner.session(library: library))
+    }
+
+    @MainActor
+    private final class SessionOwner {
+        private var session: BrowserSession?
+
+        func session(library: BrowserLibrary) -> BrowserSession {
+            if let session { return session }
+            let created = BrowserSession(library: library)
+            session = created
+            return created
+        }
+    }
+}
+
+private struct IOSBrowserWindowView: View {
+    let session: BrowserSession
     @State private var address = ""
     @State private var showingAddressSearch = false
     @State private var toolbarExpanded = true
@@ -182,8 +206,8 @@ struct IOSBrowserView: View {
     @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
     @Environment(\.colorSchemeContrast) private var contrast
 
-    init(library: BrowserLibrary) {
-        _session = State(initialValue: BrowserSession(library: library))
+    init(session: BrowserSession) {
+        self.session = session
     }
 
     private var tabStripPinned: Bool {

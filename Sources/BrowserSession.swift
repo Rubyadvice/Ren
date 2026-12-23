@@ -15,7 +15,8 @@ final class BrowserTab: Identifiable {
     private(set) var zoomPercent: Int
     private(set) var isReaderMode = false
     private(set) var thumbnail: PlatformImage?
-    private var navigation: Task<Void, Never>?
+    @ObservationIgnored private var navigation: Task<Void, Never>?
+    @ObservationIgnored private var navigationID = UUID()
     @ObservationIgnored private var navigationObserver: Task<Void, Never>?
     private var homepageVisit: (requested: URL, landing: URL)?
     private let pageScripts: WKUserContentController
@@ -70,12 +71,8 @@ final class BrowserTab: Identifiable {
         configuration.defaultNavigationPreferences.preferredHTTPSNavigationPolicy = .automaticFallbackToHTTP
         #if os(macOS)
         // Keep WebKit's platform identity and add Safari compatibility tokens.
-        let hostVersion = ProcessInfo.processInfo.operatingSystemVersion
         zoomPercent = 110
-        let safariVersion = Bundle(path: "/Applications/Safari.app")?
-            .object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String
-            ?? "\(hostVersion.majorVersion).\(hostVersion.minorVersion)"
-        configuration.applicationNameForUserAgent = "Version/\(safariVersion) Safari/605.1.15"
+        configuration.applicationNameForUserAgent = Self.safariUserAgentSuffix
         #else
         zoomPercent = 100
         configuration.mediaPlaybackBehavior = .allowsInlinePlayback
@@ -148,6 +145,30 @@ final class BrowserTab: Identifiable {
     }
 
     deinit { navigationObserver?.cancel() }
+
+    /// A tab with the user's saved settings.
+    convenience init(library: BrowserLibrary) {
+        self.init(
+            crispType: library.crispType,
+            scrollBoostEnabled: library.scrollBoostEnabled,
+            turboModeEnabled: library.turboModeEnabled,
+            trackerBlockingEnabled: library.trackerBlockingEnabled,
+            popupBlockingEnabled: library.popupBlockingEnabled,
+            autoDismissBannersEnabled: library.autoDismissBannersEnabled,
+            shadowShieldEnabled: library.shadowShieldEnabled,
+            globalPrivacyControlEnabled: library.globalPrivacyControlEnabled
+        )
+    }
+
+    #if os(macOS)
+    static var safariUserAgentSuffix: String {
+        let hostVersion = ProcessInfo.processInfo.operatingSystemVersion
+        let safariVersion = Bundle(path: "/Applications/Safari.app")?
+            .object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String
+            ?? "\(hostVersion.majorVersion).\(hostVersion.minorVersion)"
+        return "Version/\(safariVersion) Safari/605.1.15"
+    }
+    #endif
 
     var displayTitle: String {
         if !page.title.isEmpty { return page.title }
@@ -600,7 +621,7 @@ final class BrowserTab: Identifiable {
 
     func reloadOrStop() {
         if page.isLoading {
-            navigation?.cancel()
+            navigationID = UUID()
             page.stopLoading()
             transition.clear()
         } else {
@@ -638,17 +659,21 @@ final class BrowserTab: Identifiable {
     private func runNavigation<Events: AsyncSequence>(
         holdStartPage: Bool = true, onCommit: (() -> Void)? = nil, _ start: () -> Events
     ) where Events.Element == WebPage.NavigationEvent {
-        navigation?.cancel()
+        // Ignore the previous load instead of cancelling its task. Ending a WebPage event sequence
+        // early stops loading on the page, and that lands after the new load has begun: a quick
+        // second navigation never reached the network and the tab spun until it was stopped.
+        let id = UUID()
+        navigationID = id
         navigationError = nil
         if holdStartPage && isOnStartPage { transition.holdStartPage() }
         let events = start()
         navigation = Task { [weak self] in
             do {
-                for try await event in events where !Task.isCancelled {
-                    if event == .committed { onCommit?() }
+                for try await event in events {
+                    if event == .committed, self?.navigationID == id { onCommit?() }
                 }
             } catch {
-                self?.recordFailure(error)
+                if let self, navigationID == id { recordFailure(error) }
             }
         }
     }
@@ -842,16 +867,7 @@ final class BrowserSession {
         if library.popupBlockingEnabled {
             WebPerformanceBoost.prewarmPopupRuleList()
         }
-        let first = initialTab ?? BrowserTab(
-            crispType: library.crispType,
-            scrollBoostEnabled: library.scrollBoostEnabled,
-            turboModeEnabled: library.turboModeEnabled,
-            trackerBlockingEnabled: library.trackerBlockingEnabled,
-            popupBlockingEnabled: library.popupBlockingEnabled,
-            autoDismissBannersEnabled: library.autoDismissBannersEnabled,
-            shadowShieldEnabled: library.shadowShieldEnabled,
-            globalPrivacyControlEnabled: library.globalPrivacyControlEnabled
-        )
+        let first = initialTab ?? BrowserTab(library: library)
         if initialTab != nil {
             openedInitialPage = true
         }
@@ -870,16 +886,7 @@ final class BrowserSession {
     }
 
     private func makeTab() -> BrowserTab {
-        let tab = BrowserTab(
-            crispType: library.crispType,
-            scrollBoostEnabled: library.scrollBoostEnabled,
-            turboModeEnabled: library.turboModeEnabled,
-            trackerBlockingEnabled: library.trackerBlockingEnabled,
-            popupBlockingEnabled: library.popupBlockingEnabled,
-            autoDismissBannersEnabled: library.autoDismissBannersEnabled,
-            shadowShieldEnabled: library.shadowShieldEnabled,
-            globalPrivacyControlEnabled: library.globalPrivacyControlEnabled
-        )
+        let tab = BrowserTab(library: library)
         wireTab(tab)
         return tab
     }
@@ -1136,7 +1143,13 @@ final class BrowserSession {
     }
     #endif
 
-    static func destination(for input: String) -> URL? {
+    enum SearchPage {
+        case google
+        /// Used by NightVision, so searches aren't tied to a Google profile.
+        case duckDuckGo
+    }
+
+    static func destination(for input: String, searchPage: SearchPage = .google) -> URL? {
         let text = input.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !text.isEmpty else { return nil }
 
@@ -1164,9 +1177,18 @@ final class BrowserSession {
 
         var search = URLComponents()
         search.scheme = "https"
-        search.host = "www.google.com"
-        search.path = "/search"
-        search.queryItems = [.init(name: "q", value: text), .init(name: "gl", value: "ca")]
+        switch searchPage {
+        case .google:
+            search.host = "www.google.com"
+            search.path = "/search"
+            search.queryItems = [.init(name: "q", value: text), .init(name: "gl", value: "ca")]
+        case .duckDuckGo:
+            search.host = "duckduckgo.com"
+            search.path = "/"
+            search.queryItems = [.init(name: "q", value: text)]
+        }
+        // URLComponents leaves "+" as is, and servers read it as a space ("c++").
+        search.percentEncodedQuery = search.percentEncodedQuery?.replacingOccurrences(of: "+", with: "%2B")
         return search.url
     }
 }

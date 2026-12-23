@@ -26,11 +26,73 @@ private struct TabSlideTransition: Equatable {
     var progress: CGFloat
 }
 
+/// Owns one window's session. SwiftUI runs a view's initializer on every parent update, and
+/// `State(initialValue:)` evaluates its argument each time, so building the session there made
+/// (and discarded) a tab with its own WebPage per update. This creates it once, on first use.
 struct BrowserView: View {
-    @State private var session: BrowserSession
+    let library: BrowserLibrary
+    var detachedToken: UUID?
+    @State private var owner = SessionOwner()
+
+    var body: some View {
+        let window = owner.window(library: library, detachedToken: detachedToken)
+        BrowserWindowView(session: window.session, detachedToken: window.token, detachedPlacement: window.placement)
+    }
+
+    @MainActor
+    private final class SessionOwner {
+        private var resolved: (session: BrowserSession, token: UUID?, placement: DetachedWindowPlacement?)?
+
+        func window(library: BrowserLibrary, detachedToken: UUID?)
+            -> (session: BrowserSession, token: UUID?, placement: DetachedWindowPlacement?) {
+            if let resolved { return resolved }
+            let window: (session: BrowserSession, token: UUID?, placement: DetachedWindowPlacement?)
+            if let detachedToken, let handoff = DetachedTabHandoff.shared.resolve(token: detachedToken, library: library) {
+                window = (handoff.session, detachedToken, handoff.placement)
+            } else {
+                window = (BrowserSession(library: library), nil, nil)
+            }
+            resolved = window
+            return window
+        }
+    }
+}
+
+/// Address field text. Only the field reads it, so typing doesn't re-render the window.
+@MainActor
+@Observable
+private final class AddressDraft {
+    var text = ""
+}
+
+/// Tab pill frames, read only when a drag starts. Not observed: pills report a new frame on
+/// every step of a toolbar animation.
+@MainActor
+private final class TabBarFrames {
+    private var frames: [UUID: CGRect] = [:]
+    subscript(id: UUID) -> CGRect? {
+        get { frames[id] }
+        set { frames[id] = newValue }
+    }
+}
+
+private struct AddressTextField: View {
+    @Bindable var draft: AddressDraft
+    let prompt: Text
+    let isLoading: Bool
+
+    var body: some View {
+        TextField("Search or enter URL", text: $draft.text, prompt: prompt)
+            .textFieldStyle(.plain)
+            .accessibilityValue(isLoading ? "Loading" : draft.text)
+    }
+}
+
+private struct BrowserWindowView: View {
+    let session: BrowserSession
     @State private var detachedToken: UUID?
     @State private var detachedPlacement: DetachedWindowPlacement?
-    @State private var address = ""
+    @State private var draft = AddressDraft()
     @State private var showsControls = true
     @State private var toolbarExpanded = true
     @State private var pointerOverToolbar: Bool?
@@ -44,7 +106,7 @@ struct BrowserView: View {
     @State private var tearOffDetached = false
     @State private var tearOffTask: Task<Void, Never>?
     @State private var viewportSize: CGSize = .zero
-    @State private var tabBarFrames: [UUID: CGRect] = [:]
+    @State private var tabBarFrames = TabBarFrames()
     @State private var splitRatio: CGFloat = 0.5
     @State private var showingTabOverview = false
     @State private var showingFindBar = false
@@ -63,16 +125,10 @@ struct BrowserView: View {
     @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
     @Environment(\.colorSchemeContrast) private var contrast
 
-    init(library: BrowserLibrary, detachedToken: UUID? = nil) {
-        if let detachedToken, let resolved = DetachedTabHandoff.shared.resolve(token: detachedToken, library: library) {
-            _session = State(initialValue: resolved.session)
-            _detachedToken = State(initialValue: detachedToken)
-            _detachedPlacement = State(initialValue: resolved.placement)
-        } else {
-            _session = State(initialValue: BrowserSession(library: library))
-            _detachedToken = State(initialValue: nil)
-            _detachedPlacement = State(initialValue: nil)
-        }
+    init(session: BrowserSession, detachedToken: UUID?, detachedPlacement: DetachedWindowPlacement?) {
+        self.session = session
+        _detachedToken = State(initialValue: detachedToken)
+        _detachedPlacement = State(initialValue: detachedPlacement)
     }
 
     private var tabStripPinned: Bool {
@@ -225,7 +281,7 @@ struct BrowserView: View {
                 }
             }
             .onChange(of: tab.id) {
-                address = tab.address
+                draft.text = tab.address
                 if showingFindBar { closeFindBar(for: tab) }
                 if tab.isOnStartPage && !showsControls {
                     animateControls { showsControls = true }
@@ -237,7 +293,7 @@ struct BrowserView: View {
                 }
             }
             .onChange(of: tab.address, initial: true) {
-                if editingTabID != tab.id { address = tab.address }
+                if editingTabID != tab.id { draft.text = tab.address }
             }
             .onChange(of: tab.page.isLoading) { wasLoading, isLoading in
                 if wasLoading && !isLoading && tab.transition.awaitingPresentation {
@@ -245,7 +301,7 @@ struct BrowserView: View {
                 }
             }
             .onChange(of: editingTabID) {
-                if editingTabID != tab.id { address = tab.address }
+                if editingTabID != tab.id { draft.text = tab.address }
             }
             .alert("Couldn’t open the page", isPresented: Binding(
                 get: { tab.navigationError != nil },
@@ -501,7 +557,7 @@ struct BrowserView: View {
                 )
                 .transition(.asymmetric(insertion: .identity, removal: .opacity))
             }
-            PageWebView(tab: tab, session: session, collapsible: collapsible, onCollapse: collapseToolbar)
+            PageWebView(tab: tab, session: session, isVisible: isVisible, collapsible: collapsible, onCollapse: collapseToolbar)
                 .opacity(showsStartPage ? 0 : 1)
                 .allowsHitTesting(isVisible && !showsStartPage && cover == nil)
                 .accessibilityHidden(!isVisible || showsStartPage || cover != nil)
@@ -607,7 +663,8 @@ struct BrowserView: View {
             onToggleAdaptiveDarkMode: { session.library.adaptiveDarkModeEnabled.toggle() },
             onToggleWebRenBird: { toggleWebRenBird(for: tab) },
             onRecenter: recenterToolbar,
-            onToggleExpansion: toggleToolbarExpansion
+            onToggleExpansion: toggleToolbarExpansion,
+            onOpenNightVision: { openWindow(id: "nightvision") }
         ) {
             if !tab.isOnStartPage {
                 navigationControls
@@ -993,12 +1050,10 @@ struct BrowserView: View {
                 .accessibilityLabel(isInsecure ? "Connection is not secure" : "")
                 .accessibilityHidden(!isInsecure)
             if editingTabID == tab.id || tab.isOnStartPage || requestedAddressFocus?.tabID == tab.id {
-                TextField("Search or enter URL", text: $address, prompt: prompt)
-                    .textFieldStyle(.plain)
+                AddressTextField(draft: draft, prompt: prompt, isLoading: tab.transition.awaitingPresentation)
                     .focused($editingTabID, equals: tab.id)
                     .accessibilityLabel("Address and search, \(tab.displayTitle)")
                     .accessibilityHint(showsSearchShortcut ? "Press Command-L to focus search." : "")
-                    .accessibilityValue(tab.transition.awaitingPresentation ? "Loading" : address)
                     .task(id: requestedAddressFocus) {
                         guard let request = requestedAddressFocus, request.tabID == tab.id else { return }
                         // Let SwiftUI mount the selected tab's field before focusing it.
@@ -1015,7 +1070,7 @@ struct BrowserView: View {
                         requestedAddressFocus = nil
                     }
                     .onSubmit {
-                        guard let url = BrowserSession.destination(for: address) else { return }
+                        guard let url = BrowserSession.destination(for: draft.text) else { return }
                         animateControls {
                             editingTabID = nil
                             requestedAddressFocus = nil
@@ -1024,12 +1079,12 @@ struct BrowserView: View {
                         }
                     }
                     .onExitCommand {
-                        address = tab.address
+                        draft.text = tab.address
                         collapseToolbar()
                     }
             } else {
                 Button {
-                    address = tab.address
+                    draft.text = tab.address
                     requestedAddressFocus = AddressFocusRequest(tabID: tab.id, selectAll: true)
                 } label: {
                     Text(tab.siteName ?? tab.displayTitle)
@@ -1696,6 +1751,7 @@ private struct DraggableFloatingToolbar<Expanded: View, Compact: View>: View {
     let onToggleWebRenBird: () -> Void
     let onRecenter: () -> Void
     let onToggleExpansion: () -> Void
+    let onOpenNightVision: () -> Void
     @ViewBuilder let expandedContent: () -> Expanded
     @ViewBuilder let compactContent: (CGFloat) -> Compact
 
@@ -1907,6 +1963,12 @@ private struct DraggableFloatingToolbar<Expanded: View, Compact: View>: View {
                         showingEllipsisMenu = false
                         onToggleWebRenBird()
                     }
+                    menuRow("New NightVision Window",
+                            systemImage: "eye.slash.fill",
+                            shortcut: "⇧⌘N") {
+                        showingEllipsisMenu = false
+                        onOpenNightVision()
+                    }
                     menuRow(isSplitView ? "Exit Split View" : "Split View",
                             systemImage: "rectangle.split.2x1") {
                         showingEllipsisMenu = false
@@ -1983,6 +2045,7 @@ private struct DraggableFloatingToolbar<Expanded: View, Compact: View>: View {
 private struct PageWebView: View {
     let tab: BrowserTab
     let session: BrowserSession
+    let isVisible: Bool
     let collapsible: Bool
     let onCollapse: () -> Void
 
@@ -1999,7 +2062,9 @@ private struct PageWebView: View {
                         setting: session.library.highRefreshRateEnabled,
                         turboMode: session.library.turboModeEnabled,
                         url: tab.page.url
-                    )
+                    ),
+                    contentController: tab.contentController,
+                    isVisible: isVisible
                 )
                     .allowsHitTesting(false)
                     .accessibilityHidden(true)

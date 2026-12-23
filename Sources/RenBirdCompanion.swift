@@ -259,21 +259,29 @@ struct RenBirdStageOverlay: View {
     @State private var activeFlight: BirdFlightPath?
     @State private var isDragging = false
     @State private var flightScale: CGFloat = 1.0
-    @State private var targetYaw: Float = 0
-    @State private var currentYaw: Float = 0
-    @State private var currentPitch: Float = 0
-    @State private var currentRoll: Float = 0
-    @State private var smoothedGaze: CGPoint = .zero
-    @State private var hasSmoothedGaze = false
-    @State private var lastFrameTime: TimeInterval = 0
+    @State private var surface: BirdRenderSurface?
+    @State private var motion = BirdMotion()
     @State private var tapCount = 0
     @State private var lastTapTime: Date = .distantPast
     @State private var idleRoamTask: Task<Void, Never>?
 
+    /// Per-frame steering that only the 3D bird reads. A plain object rather than view state, so
+    /// a perched bird moves without SwiftUI re-rendering anything.
+    @MainActor
+    private final class BirdMotion {
+        var targetYaw: Float = 0
+        var currentYaw: Float = 0
+        var currentPitch: Float = 0
+        var currentRoll: Float = 0
+        var smoothedGaze: CGPoint = .zero
+        var hasSmoothedGaze = false
+        var lastFrameTime: TimeInterval = 0
+    }
+
     private var sky: SkyEnvironment { SkyEnvironment.shared }
     private var hub: RenBirdEventHub { RenBirdEventHub.shared }
 
-    /// Size of the RealityView box; with camera looking at y=0.048 from y=0.068, d=0.27m, FOV=38°,
+    /// Size of the bird's canvas; with camera looking at y=0.048 from y=0.068, d=0.27m, FOV=38°,
     /// the soles of both feet sit 31pt below center inside a 120×120 frame.
     private let frameSize: CGFloat = 120
     private let feetBelowCenter: CGFloat = 31
@@ -281,7 +289,7 @@ struct RenBirdStageOverlay: View {
     private var isInFlight: Bool { activeFlight != nil }
 
     var body: some View {
-        TimelineView(.animation(minimumInterval: 1.0 / 60.0, paused: reduceMotion || (!isInFlight && !hasFlownIn))) { timeline in
+        TimelineView(.animation(minimumInterval: 1.0 / 60.0, paused: reduceMotion || !isInFlight)) { timeline in
             let now = timeline.date.timeIntervalSinceReferenceDate
             let liveState = sampledState(at: now)
 
@@ -319,9 +327,6 @@ struct RenBirdStageOverlay: View {
                     .position(x: liveState.position.x, y: liveState.position.y - feetBelowCenter)
                     .opacity((hasFlownIn || isInFlight) ? 1 : 0)
                     .allowsHitTesting(!isInFlight)
-            }
-            .onChange(of: timeline.date) { _, date in
-                stepSimulation(at: date.timeIntervalSinceReferenceDate)
             }
         }
         .onChange(of: perches) { _, newPerches in
@@ -375,8 +380,8 @@ struct RenBirdStageOverlay: View {
     }
 
     private func stepSimulation(at now: TimeInterval) {
-        let dt = lastFrameTime > 0 ? min(0.05, max(0.001, now - lastFrameTime)) : (1.0 / 60.0)
-        lastFrameTime = now
+        let dt = motion.lastFrameTime > 0 ? min(0.05, max(0.001, now - motion.lastFrameTime)) : (1.0 / 60.0)
+        motion.lastFrameTime = now
 
         if let flight = activeFlight {
             let eval = flight.evaluate(at: now)
@@ -387,16 +392,16 @@ struct RenBirdStageOverlay: View {
             let vx = Float(eval.velocity.x)
             let vy = Float(eval.velocity.y)
             if abs(vx) > 6 {
-                targetYaw = vx > 0 ? .pi : 0
+                motion.targetYaw = vx > 0 ? .pi : 0
             }
             let speed = max(1, hypot(vx, vy))
             let desiredPitch = max(-0.22, min(0.22, -vy / speed * 0.24))
             let desiredRoll = max(-0.18, min(0.18, (vx / speed) * 0.10))
 
             let kOrient = Float(1 - exp(-dt / 0.18))
-            currentYaw = lerpAngle(currentYaw, targetYaw, t: kOrient)
-            currentPitch += (desiredPitch - currentPitch) * kOrient
-            currentRoll += (desiredRoll - currentRoll) * kOrient
+            motion.currentYaw = lerpAngle(motion.currentYaw, motion.targetYaw, t: kOrient)
+            motion.currentPitch += (desiredPitch - motion.currentPitch) * kOrient
+            motion.currentRoll += (desiredRoll - motion.currentRoll) * kOrient
 
             if eval.progress >= 1.0 {
                 // Smoothly land and settle onto the perch.
@@ -404,7 +409,7 @@ struct RenBirdStageOverlay: View {
                 flightScale = 1.0
                 currentPerchID = flight.destinationPerchID
                 onPerchChanged?(flight.destinationPerchID)
-                targetYaw = flight.p3.x < viewportSize.width * 0.42 ? .pi : 0
+                motion.targetYaw = flight.p3.x < viewportSize.width * 0.42 ? .pi : 0
                 activeFlight = nil
                 hasFlownIn = true
                 bird?.trigger(.idlePerch)
@@ -413,23 +418,23 @@ struct RenBirdStageOverlay: View {
         } else if hasFlownIn {
             // Calmly settle pitch/roll back to 0 and ease yaw when perched.
             let kSettle = Float(1 - exp(-dt / 0.24))
-            currentYaw = lerpAngle(currentYaw, targetYaw, t: kSettle)
-            currentPitch += (0 - currentPitch) * kSettle
-            currentRoll += (0 - currentRoll) * kSettle
+            motion.currentYaw = lerpAngle(motion.currentYaw, motion.targetYaw, t: kSettle)
+            motion.currentPitch += (0 - motion.currentPitch) * kSettle
+            motion.currentRoll += (0 - motion.currentRoll) * kSettle
         }
 
         // Smooth cursor gaze so head/eyes glide naturally instead of twitching on every mouse pixel.
         if let rawGaze = hub.normalizedGaze, !reduceMotion, !isInFlight, !isDragging {
-            if !hasSmoothedGaze {
-                smoothedGaze = rawGaze
-                hasSmoothedGaze = true
+            if !motion.hasSmoothedGaze {
+                motion.smoothedGaze = rawGaze
+                motion.hasSmoothedGaze = true
             } else {
                 let kGaze = CGFloat(1 - exp(-dt / 0.22))
-                smoothedGaze.x += (rawGaze.x - smoothedGaze.x) * kGaze
-                smoothedGaze.y += (rawGaze.y - smoothedGaze.y) * kGaze
+                motion.smoothedGaze.x += (rawGaze.x - motion.smoothedGaze.x) * kGaze
+                motion.smoothedGaze.y += (rawGaze.y - motion.smoothedGaze.y) * kGaze
             }
         } else {
-            hasSmoothedGaze = false
+            motion.hasSmoothedGaze = false
         }
 
         applyBirdTransform()
@@ -437,19 +442,19 @@ struct RenBirdStageOverlay: View {
 
     private func applyBirdTransform() {
         guard let bird else { return }
-        let yawQ = simd_quatf(angle: currentYaw, axis: [0, 1, 0])
-        let pitchQ = simd_quatf(angle: currentPitch, axis: [0, 0, 1])
-        let rollQ = simd_quatf(angle: currentRoll, axis: [1, 0, 0])
+        let yawQ = simd_quatf(angle: motion.currentYaw, axis: [0, 1, 0])
+        let pitchQ = simd_quatf(angle: motion.currentPitch, axis: [0, 0, 1])
+        let rollQ = simd_quatf(angle: motion.currentRoll, axis: [1, 0, 0])
         bird.orientation = yawQ * pitchQ * rollQ
 
         if !isDragging && !isInFlight {
-            if hasSmoothedGaze && !reduceMotion {
-                let facingRight = abs(currentYaw - .pi) < (.pi * 0.5)
+            if motion.hasSmoothedGaze && !reduceMotion {
+                let facingRight = abs(motion.currentYaw - .pi) < (.pi * 0.5)
                 let xDir: Float = facingRight ? 0.16 : -0.16
                 bird.eyes.target = SIMD3<Float>(
                     xDir,
-                    0.055 - Float(smoothedGaze.y) * 0.042,
-                    Float(smoothedGaze.x) * (facingRight ? -0.06 : 0.06)
+                    0.055 - Float(motion.smoothedGaze.y) * 0.042,
+                    Float(motion.smoothedGaze.x) * (facingRight ? -0.06 : 0.06)
                 )
             } else {
                 bird.eyes.target = nil
@@ -465,54 +470,17 @@ struct RenBirdStageOverlay: View {
     }
 
     private var birdCanvas: some View {
-        RealityView { content in
-            content.camera = .virtual
-            do {
-                let ren = try await BirdEntity.make()
-                ren.perchRadius = 0
-
-                let camera = PerspectiveCamera()
-                camera.camera.fieldOfViewInDegrees = 38
-                camera.look(at: [0, 0.048, 0], from: [-0.105, 0.068, 0.250], relativeTo: nil)
-                content.add(camera)
-
-                let key = DirectionalLight()
-                key.light.intensity = 1750
-                key.look(at: .zero, from: [-1.0, 2.0, 1.2], relativeTo: nil)
-                content.add(key)
-
-                let rim = DirectionalLight()
-                rim.light.intensity = 650
-                rim.look(at: .zero, from: [1.2, 0.8, -1.0], relativeTo: nil)
-                content.add(rim)
-
-                content.add(ren)
-                bird = ren
-
-                if let url = Self.chirpURL() {
-                    let player = try? AVAudioPlayer(contentsOf: url)
-                    player?.volume = 0.55
-                    player?.prepareToPlay()
-                    chirpPlayer = player
+        ZStack {
+            if let surface {
+                BirdRenderView(surface: surface) {
+                    guard !reduceMotion else { return }
+                    stepSimulation(at: Date().timeIntervalSinceReferenceDate)
                 }
-
-                startEntranceIfReady()
-            } catch {
-                // Gracefully stay hidden if RealityKit or USDZ asset is unavailable.
-            }
-        } update: { _ in
-            guard let bird else { return }
-            bird.perchRadius = 0
-            if usesSkyBackground {
-                let p = WeatherParams.preset(for: sky.resolvedScene(weatherScene))
-                bird.wind = reduceMotion ? 0.04 : min(1.0, max(0.08, p.windSpeed / 14.0))
-                let coldOrWet = p.rainRate > 0.1 || p.snowRate > 0.1 || p.frost > 0.15
-                bird.fluff = coldOrWet ? 0.42 : (p.coverage > 0.65 ? 0.16 : 0.0)
-            } else {
-                bird.wind = reduceMotion ? 0.02 : 0.14
-                bird.fluff = 0.0
             }
         }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .task { await loadBird() }
+        .onChange(of: weatherMood, initial: true) { applyWeather() }
         .contentShape(Circle().inset(by: 12))
         .onTapGesture {
             handleTap()
@@ -540,6 +508,40 @@ struct RenBirdStageOverlay: View {
         )
         .accessibilityLabel("Ren Bird")
         .accessibilityHint("Tap to hop and chirp, tap repeatedly to fly around, or drag to launch")
+    }
+
+    private func loadBird() async {
+        guard surface == nil else { return }
+        // Gracefully stay hidden if RealityKit or the USDZ asset is unavailable.
+        guard let ren = try? await BirdEntity.make(), !Task.isCancelled,
+              let loaded = try? await BirdRenderSurface(bird: ren), !Task.isCancelled else { return }
+        ren.perchRadius = 0
+        loaded.isLively = { [weak ren] in ren.map { $0.behavior.state != .idlePerch } ?? false }
+        bird = ren
+        surface = loaded
+        applyWeather()
+
+        if let url = Self.chirpURL() {
+            let player = try? AVAudioPlayer(contentsOf: url)
+            player?.volume = 0.55
+            player?.prepareToPlay()
+            chirpPlayer = player
+        }
+        startEntranceIfReady()
+    }
+
+    /// Wind and feather fluff for the sky being shown.
+    private var weatherMood: SIMD2<Float> {
+        guard usesSkyBackground else { return [reduceMotion ? 0.02 : 0.14, 0] }
+        let p = WeatherParams.preset(for: sky.resolvedScene(weatherScene))
+        let coldOrWet = p.rainRate > 0.1 || p.snowRate > 0.1 || p.frost > 0.15
+        return [reduceMotion ? 0.04 : min(1.0, max(0.08, p.windSpeed / 14.0)),
+                coldOrWet ? 0.42 : (p.coverage > 0.65 ? 0.16 : 0.0)]
+    }
+
+    private func applyWeather() {
+        bird?.wind = weatherMood.x
+        bird?.fluff = weatherMood.y
     }
 
     // MARK: - Tap & Continuous Bézier Flight Choreography
@@ -615,8 +617,8 @@ struct RenBirdStageOverlay: View {
         let p1 = CGPoint(x: viewportSize.width * 0.72, y: max(56, destination.point.y - 190))
         let p2 = CGPoint(x: p3.x + 70, y: max(84, destination.point.y - 68))
 
-        currentYaw = 0
-        targetYaw = 0
+        motion.currentYaw = 0
+        motion.targetYaw = 0
         screenPosition = p0
         flightScale = 0.76
         bird?.trigger(.fly)

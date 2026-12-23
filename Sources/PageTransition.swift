@@ -1,5 +1,6 @@
 import CoreGraphics
 import Foundation
+import ImageIO
 import Observation
 import WebKit
 
@@ -23,6 +24,7 @@ final class PageTransition: WebPage.NavigationDeciding {
     private var preparation = UUID()
     private var commitTimeout: Task<Void, Never>?
     private var reveal: Task<Void, Never>?
+    private var coverCapture: Task<Void, Never>?
 
     func holdStartPage() {
         if cover == nil {
@@ -109,17 +111,34 @@ final class PageTransition: WebPage.NavigationDeciding {
 
         awaitingPresentation = true
         scheduleCommitTimeout()
+        captureOutgoingPage(page)
+        return .allow
+    }
+
+    /// Covers a slow navigation with a picture of the page being left. This never holds up the
+    /// request: it runs after the navigation is allowed, and a page that commits quickly skips
+    /// it, because WebKit keeps the old page on screen until the new one has something to paint.
+    private func captureOutgoingPage(_ page: WebPage) {
         let capture = UUID()
         preparation = capture
         let representation = WebPage.ExportedContentConfiguration.image(
             region: .rect(viewport), afterScreenUpdates: false
         )
-        if let data = try? await page.exported(as: representation), preparation == capture,
-           !viewport.isEmpty, let image = PlatformImage.fromData(data) {
-            cover = .webpage(image)
+        coverCapture?.cancel()
+        coverCapture = Task { [weak self] in
+            try? await Task.sleep(for: .milliseconds(80))
+            guard !Task.isCancelled, self?.preparation == capture,
+                  let data = try? await page.exported(as: representation) else { return }
+            let decoded = await Task.detached(priority: .userInitiated) { Self.decodedImage(from: data) }.value
+            guard let self, !Task.isCancelled, preparation == capture, !viewport.isEmpty, let decoded else { return }
+            cover = .webpage(PlatformImage.fromCGImage(decoded))
             scheduleCommitTimeout()
         }
-        return .allow
+    }
+
+    private nonisolated static func decodedImage(from data: Data) -> CGImage? {
+        guard let source = CGImageSourceCreateWithData(data as CFData, nil) else { return nil }
+        return CGImageSourceCreateImageAtIndex(source, 0, [kCGImageSourceShouldCacheImmediately: true] as CFDictionary)
     }
 
     func decidePolicy(for response: WebPage.NavigationResponse) async -> WKNavigationResponsePolicy {
@@ -142,29 +161,44 @@ final class PageTransition: WebPage.NavigationDeciding {
         commitTimeout?.cancel()
         commitTimeout = nil
         reveal?.cancel()
+        // A picture of the old page that isn't up yet would only hide the new one.
+        coverCapture?.cancel()
+        coverCapture = nil
+        preparation = UUID()
         guard awaitingPresentation else { return }
         // Feeds and SPAs (like X.com) can paginate or keep streaming media indefinitely.
         // Once the document commits, limit how long the previous page/Start Page can cover it.
         commitTimeout = Task { [weak self] in
-            try? await Task.sleep(for: .seconds(3))
+            try? await Task.sleep(for: .seconds(1.5))
             guard !Task.isCancelled else { return }
             self?.clear()
         }
         reveal = Task { [weak self] in
-            try? await Task.sleep(for: .seconds(1.25))
+            let clock = ContinuousClock()
+            var firstPaint: ContinuousClock.Instant?
             while !Task.isCancelled {
                 guard let page = self?.page else { return }
                 if !page.isLoading {
                     self?.clear()
                     return
                 }
-                let ready = try? await page.callJavaScript(Self.essentialsAreReady, contentWorld: .defaultClient)
+                let state = try? await page.callJavaScript(Self.presentationState, contentWorld: .defaultClient)
                 guard !Task.isCancelled else { return }
-                if ready as? Bool == true || (ready == nil && page.estimatedProgress > 0.90) {
+                switch (state as? NSNumber)?.intValue ?? 0 {
+                case 2:
                     self?.clear()
                     return
+                case 1:
+                    // Painted, but images in view are still arriving. Give them a moment, no more.
+                    let painted = firstPaint ?? clock.now
+                    firstPaint = painted
+                    if clock.now - painted > .milliseconds(300) {
+                        self?.clear()
+                        return
+                    }
+                default: break
                 }
-                try? await Task.sleep(for: .milliseconds(300))
+                try? await Task.sleep(for: .milliseconds(40))
             }
         }
     }
@@ -185,6 +219,8 @@ final class PageTransition: WebPage.NavigationDeciding {
         commitTimeout = nil
         reveal?.cancel()
         reveal = nil
+        coverCapture?.cancel()
+        coverCapture = nil
         preparation = UUID()
         cover = nil
         awaitingPresentation = false
@@ -205,11 +241,13 @@ final class PageTransition: WebPage.NavigationDeciding {
         }
     }
 
+    // 0: nothing painted yet. 1: painted. 2: painted, parsed, and images in view have loaded.
     // DOMContentLoaded waits for parser-blocking scripts and their stylesheets.
     // Only count images in view, since offscreen media may intentionally load later.
-    private static let essentialsAreReady = """
+    private static let presentationState = """
+        if (!document.body || !performance.getEntriesByName('first-contentful-paint').length) return 0;
         const timing = performance.getEntriesByType('navigation')[0];
-        if (!document.body || (document.readyState !== 'complete' && !timing?.domContentLoadedEventEnd)) return false;
+        if (document.readyState !== 'complete' && !timing?.domContentLoadedEventEnd) return 1;
         // Keep exact coverage on small pages. Sample the visible surface on long feeds.
         let candidates = document.images;
         if (candidates.length > 512) {
@@ -221,7 +259,7 @@ final class PageTransition: WebPage.NavigationDeciding {
                     }
                 }
             }
-            if (!candidates.size) return document.readyState === 'complete';
+            if (!candidates.size) return document.readyState === 'complete' ? 2 : 1;
         }
         let visible = 0, loaded = 0;
         const width = innerWidth, height = innerHeight;
@@ -232,6 +270,6 @@ final class PageTransition: WebPage.NavigationDeciding {
             visible++;
             if (image.complete) loaded++;
         }
-        return !visible || loaded / visible > 0.90;
+        return !visible || loaded / visible > 0.90 ? 2 : 1;
         """
 }

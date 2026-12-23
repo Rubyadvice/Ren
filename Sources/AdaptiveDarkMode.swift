@@ -86,7 +86,7 @@ enum AdaptiveDarkMode {
             (document.head || document.documentElement).appendChild(style);
         }
         // Global CSS guarantees 100% crisp text & monochrome icons across arbitrarily large DOMs (X, Reddit, News).
-        style.textContent = `
+        const darkCSS = `
             :root { color-scheme: dark !important; }
             html, body {
                 background-color: #161618 !important;
@@ -130,6 +130,8 @@ enum AdaptiveDarkMode {
                 color: #8e8e98 !important;
             }
         `;
+        // Runs at commit and again when loading finishes. Rewriting the same text restyles the page.
+        if (style.textContent !== darkCSS) style.textContent = darkCSS;
 
         const skipTags = new Set(['IMG', 'VIDEO', 'PICTURE', 'CANVAS', 'SVG', 'PATH', 'IFRAME', 'SCRIPT', 'STYLE', 'LINK', 'META']);
         const surfaceSelector = 'div, section, article, main, aside, header, footer, nav, ul, li, table, tr, td, th, form, dialog, button, [role="dialog"], [role="menu"], [role="listbox"], [role="button"]';

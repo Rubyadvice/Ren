@@ -85,7 +85,7 @@ final class BrowserDownloader {
         }
     }
 
-    private static func cleanFilename(_ suggested: String?, fallbackURL: URL) -> String {
+    static func cleanFilename(_ suggested: String?, fallbackURL: URL) -> String {
         let candidate = (suggested ?? "")
             .trimmingCharacters(in: .whitespacesAndNewlines)
             .replacingOccurrences(of: "/", with: "-")
@@ -98,7 +98,7 @@ final class BrowserDownloader {
         return last.isEmpty ? "Download" : last
     }
 
-    private static func uniqueDestination(named filename: String) throws -> URL {
+    static func uniqueDestination(named filename: String) throws -> URL {
         let fm = FileManager.default
         #if os(macOS)
         let directory = fm.urls(for: .downloadsDirectory, in: .userDomainMask).first
